@@ -1,12 +1,15 @@
 const CACHE_PREFIX = "ashare-research-";
-const CACHE_NAME = `${CACHE_PREFIX}app-v6`;
+const CACHE_NAME = `${CACHE_PREFIX}app-v10`;
 const APP_SHELL = [
   "./",
   "./index.html",
   "./styles.css",
   "./stock-api.iife.min.js",
   "./data.js",
+  "./filings.js",
   "./app.js",
+  "./vendor/pdfjs/pdf.min.mjs",
+  "./vendor/pdfjs/pdf.worker.min.mjs",
   "./manifest.webmanifest",
   "./icons/icon-180.png",
   "./icons/icon-192.png",

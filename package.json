@@ -4,8 +4,11 @@
   "private": true,
   "description": "真实数据驱动的个人A股研究PWA",
   "scripts": {
-    "test": "node --test tests/core.test.js && node tests/static-check.js",
-    "test:browser": "node tests/browser-smoke.js && node tests/browser-sectors.js",
-    "check": "node --check data.js && node --check app.js && node --check service-worker.js && node -e \"JSON.parse(require('fs').readFileSync('manifest.webmanifest','utf8'))\""
+    "test": "node --test tests/core.test.js tests/filings.test.js && node tests/static-check.js",
+    "test:browser": "node tests/browser-smoke.js && node tests/browser-filings.js && node tests/browser-sectors.js",
+    "check": "node --check data.js && node --check filings.js && node --check app.js && node --check service-worker.js && node -e \"JSON.parse(require('fs').readFileSync('manifest.webmanifest','utf8'))\""
+  },
+  "devDependencies": {
+    "pdfjs-dist": "6.1.200"
   }
 }

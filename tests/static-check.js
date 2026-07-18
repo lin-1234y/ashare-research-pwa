@@ -10,4 +10,13 @@ const resources = [...html.matchAll(/(?:src|href)="\.\/([^"?#]+)[^"]*"/g)].map((
 resources.forEach((resource) => assert.ok(fs.existsSync(resource), `missing resource: ${resource}`));
 JSON.parse(fs.readFileSync("manifest.webmanifest", "utf8"));
 
+const serviceWorker = fs.readFileSync("service-worker.js", "utf8");
+assert.match(serviceWorker, /ashare-research-[\s\S]*app-v10/);
+assert.match(serviceWorker, /\.\/filings\.js/);
+assert.match(serviceWorker, /\.\/vendor\/pdfjs\/pdf\.min\.mjs/);
+assert.match(serviceWorker, /\.\/vendor\/pdfjs\/pdf\.worker\.min\.mjs/);
+assert.doesNotMatch(serviceWorker, /pdf\.dfcfw\.com|H2_[A-Z0-9]+_1\.pdf/, "财报PDF不得进入应用壳缓存");
+[...serviceWorker.matchAll(/"\.\/([^"?#]*)"/g)].map((match) => match[1]).filter(Boolean)
+  .forEach((resource) => assert.ok(fs.existsSync(resource), `missing service worker resource: ${resource}`));
+
 console.log(`static check ok: ${ids.length} ids, ${resources.length} local resources`);

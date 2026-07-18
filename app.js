@@ -3,11 +3,23 @@
 
   const Data = window.ResearchData;
   const Core = window.ResearchCore;
+  const Filings = window.ResearchFilings;
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
   const COLORS = { grid: "#2d291d", muted: "#8e8879", gold: "#f4cd69", magenta: "#ff4fa3", cyan: "#39d6d0", red: "#ff4967", green: "#34d399", white: "#f6f1df", base: "#080806" };
   const FONT_SCALE_KEY = "ashareResearchPwa.fontScale";
-  const state = { symbol: Core.normalizeSymbol(new URLSearchParams(location.search).get("symbol")) || "000792.SZ", research: null, technicalRange: 120, infoFilter: "全部", searching: false };
+  const state = {
+    symbol: Core.normalizeSymbol(new URLSearchParams(location.search).get("symbol")) || "000792.SZ",
+    research: null,
+    technicalRange: 120,
+    infoFilter: "全部",
+    evidenceFilter: "all",
+    filingState: null,
+    filingDiscovery: null,
+    activeEvidence: null,
+    filingAbortController: null,
+    searching: false
+  };
 
   function applyFontScale(value, persist = false) {
     const scale = value === "large" ? "large" : "comfortable";
@@ -44,6 +56,13 @@
     const amount = Number(value);
     return `${amount > 0 ? "+" : ""}${money(amount)}`;
   };
+  const filingMetricValue = (item) => {
+    if (!Number.isFinite(Number(item?.value))) return "--";
+    if (item.unit === "元") return money(item.value);
+    if (item.unit === "%") return pct(item.value);
+    if (item.unit === "元/吨") return `${Number(item.value).toFixed(2)} 元/吨`;
+    return `${Number(item.value).toFixed(2)}${item.unit || ""}`;
+  };
   const analysisValue = (item) => {
     if (!item || !Number.isFinite(Number(item.value))) return "缺失";
     if (item.unit === "currency") return money(item.value);
@@ -52,6 +71,7 @@
     return n(item.value, 2);
   };
   const dateTime = (value) => value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "--";
+  const evidenceStatusClass = (status) => ({ verified: "covered", review: "review", partial: "partial", notDisclosed: "not-disclosed", external: "external" }[status] || (status === "已覆盖" ? "covered" : status === "证据不足" ? "missing" : "partial"));
 
   function showToast(message, duration = 3200) {
     const toast = $("#toast");
@@ -232,15 +252,18 @@
   function renderDeepOverview(research) {
     const analysis = research.analysis;
     if (!analysis) return;
-    $("#analysis-level").textContent = analysis.level || "证据不足";
+    const filingAnalysis = state.filingState?.analysis;
+    $("#analysis-level").textContent = filingAnalysis?.hasAnnual ? `完整财报·原文证据${filingAnalysis.evidenceCoverage}%` : analysis.level || "证据不足";
     $("#deep-verdict").textContent = analysis.oneLineVerdict || "当前无法形成穿透结论";
-    $("#analysis-scope").textContent = `${analysis.reportScope || "结构化筛查"}。自动分析不读取本地研究库内容，不把缺失的分部、项目或治理数据填成默认值。`;
+    $("#analysis-scope").textContent = filingAnalysis?.hasAnnual
+      ? `${filingAnalysis.reportScope}。已证实结论附财报页码；表格候选未复核前不进入数值计算。`
+      : `${analysis.reportScope || "结构化筛查"}。自动分析不读取本地研究库内容，不把缺失的分部、项目或治理数据填成默认值。`;
     $("#analysis-report-date").textContent = `财务截止 ${analysis.reportDate || "--"}`;
-    $("#analysis-confidence").textContent = `三表字段覆盖 ${analysis.evidenceCompleteness || 0}%`;
-    $("#analysis-version").textContent = `公式 ${analysis.version || "--"}`;
-    $("#five-answer-grid").innerHTML = (analysis.fiveAnswers || []).map((item, index) => `
+    $("#analysis-confidence").textContent = filingAnalysis ? `财报原文覆盖 ${filingAnalysis.evidenceCoverage}%` : `三表字段覆盖 ${analysis.evidenceCompleteness || 0}%`;
+    $("#analysis-version").textContent = `公式 ${filingAnalysis?.version || analysis.version || "--"}`;
+    $("#five-answer-grid").innerHTML = (filingAnalysis?.fiveAnswers || analysis.fiveAnswers || []).map((item, index) => `
       <article class="answer-card">
-        <div><span>0${index + 1}</span><b class="status-tag ${item.status === "已覆盖" ? "covered" : item.status === "证据不足" ? "missing" : "partial"}">${escapeHTML(item.status)}</b></div>
+        <div><span>0${index + 1}</span><b class="status-tag ${evidenceStatusClass(item.status)}">${escapeHTML(item.statusLabel || item.status)}</b></div>
         <h3>${escapeHTML(item.question)}</h3><p>${escapeHTML(item.answer)}</p><small>${escapeHTML(item.evidence)}</small>
       </article>`).join("") || '<div class="empty-state">五个核心问题暂无足够数据</div>';
     $("#lens-grid").innerHTML = (analysis.lenses || []).map((item) => `<article class="lens-card"><div><span>${escapeHTML(item.name)}</span><strong>${escapeHTML(item.stance)}</strong></div><p>${escapeHTML(item.basis)}</p></article>`).join("");
@@ -319,6 +342,213 @@
     renderDeepFundamentals(research);
   }
 
+  const formatBytes = (bytes) => !Number.isFinite(Number(bytes)) ? "--" : Number(bytes) >= 1024 * 1024 ? `${(Number(bytes) / 1024 / 1024).toFixed(1)}MB` : `${Math.round(Number(bytes) / 1024)}KB`;
+
+  function updateFilingProgress(update, visible = true) {
+    const panel = $("#filing-progress");
+    panel.hidden = !visible;
+    if (!visible) return;
+    const total = Math.max(1, Number(update.total || 1)), current = Math.min(total, Number(update.current || 0));
+    $("#filing-progress-bar").value = current / total * 100;
+    $("#filing-progress-title").textContent = update.stage === "complete" ? "财报深读完成" : "正在本机深读财报";
+    $("#filing-progress-detail").textContent = update.message || `${current}/${total}`;
+  }
+
+  function renderFilingCandidates(discovery, errorMessage = "") {
+    state.filingDiscovery = discovery;
+    const target = $("#filing-candidates");
+    if (!discovery?.candidates?.length) {
+      target.innerHTML = `<div class="empty-state">${escapeHTML(errorMessage || "公告索引中未找到完整定期报告，请选择已下载的官方PDF。")}</div>`;
+      return;
+    }
+    const parsed = new Set(state.filingState?.filings?.map((item) => item.id) || []);
+    target.innerHTML = `${errorMessage ? `<div class="empty-state">${escapeHTML(errorMessage)}</div>` : ""}${discovery.candidates.slice(0, 8).map((filing, index) => `
+      <article class="filing-candidate"><div><strong>${escapeHTML(filing.title)}</strong><p>${escapeHTML(filing.period)} · ${filing.version === "revised" ? "修订版优先" : "原始版"} · ${filing.automaticUrl ? "可尝试自动读取" : "需选择PDF"}</p></div>
+      <button type="button" data-filing-candidate="${index}" ${parsed.has(filing.id) ? "disabled" : ""}>${parsed.has(filing.id) ? "已深读" : "读取"}</button></article>`).join("")}`;
+    $$('[data-filing-candidate]', target).forEach((button) => button.addEventListener("click", () => runDeepRead([discovery.candidates[Number(button.dataset.filingCandidate)]])));
+  }
+
+  function renderFilingAnalysis(filingState) {
+    const analysis = filingState?.analysis;
+    const panel = $("#filing-v2-panel"), reviewPanel = $("#evidence-review-panel");
+    panel.hidden = !analysis || !filingState.filings.length;
+    reviewPanel.hidden = !filingState?.evidence?.length;
+    if (!analysis || !filingState.filings.length) return;
+    $("#filing-v2-meta").textContent = `${analysis.version} · ${dateTime(analysis.calculatedAt)}`;
+    $("#filing-summary-grid").innerHTML = [
+      ["原文覆盖", `${analysis.evidenceCoverage}%`, analysis.hasAnnual ? "年度报告全文已解析" : "尚缺年度报告全文"],
+      ["逐页证据", analysis.evidenceCount, `已证实 ${analysis.verifiedCount}`],
+      ["待人工复核", analysis.reviewCount, "表格候选不自动进入计算"],
+      ["已解析页数", analysis.pageCount, `${analysis.filingCount}份财报`]
+    ].map(([label, value, note]) => `<article class="filing-summary-item"><span>${escapeHTML(label)}</span><strong>${escapeHTML(value)}</strong><small>${escapeHTML(note)}</small></article>`).join("");
+    $("#filing-module-list").innerHTML = (analysis.modules || []).map((item) => `<article class="filing-module"><div><h3>${escapeHTML(item.title)}</h3><span class="status-tag ${evidenceStatusClass(item.status)}">${escapeHTML(item.statusLabel)}</span></div><p>${escapeHTML(item.verdict)}</p><small>计算纪律：${escapeHTML(item.formula)}${item.citation ? ` · ${escapeHTML(item.citation)}` : ""}</small>${item.calculations?.length ? `<div class="filing-calculation-list">${item.calculations.map((metric) => `<div><span>${escapeHTML(metric.label)}</span><strong>${escapeHTML(filingMetricValue(metric))}</strong><small>${escapeHTML(metric.formula)} · ${escapeHTML(metric.citations.join("；"))}</small></div>`).join("")}</div>` : ""}${item.structuredMetrics?.length ? `<details class="structured-metrics"><summary>查看结构化三表勾稽</summary>${item.structuredMetrics.map((metric) => `<div><span>${escapeHTML(metric.label)}</span><strong>${escapeHTML(filingMetricValue(metric))}</strong><small>${escapeHTML(metric.formula)}</small></div>`).join("")}</details>` : ""}</article>`).join("");
+    $("#narrative-checks").innerHTML = analysis.narrativeChecks?.length ? analysis.narrativeChecks.map((item) => `<article class="narrative-item"><div><strong>${item.status === "supported" ? "有数字支持" : "仅部分支持"}</strong><span class="status-tag ${item.status === "supported" ? "covered" : "review"}">${item.status === "supported" ? "supported" : "partly supported"}</span></div><p>${escapeHTML(item.claim)}</p><p>${escapeHTML(item.verdict)}</p></article>`).join("") : '<div class="empty-state">未检索到可规则核验的管理层表述。</div>';
+    $("#filing-risk-map").innerHTML = (analysis.riskMap || []).map((item) => `<article class="risk-map-item"><div><strong>${escapeHTML(item.horizon)}风险</strong><small>${escapeHTML(item.source)}</small></div><p>${escapeHTML(item.risk)}</p></article>`).join("");
+  }
+
+  function renderFilingLibrary(filingState) {
+    const target = $("#filing-library");
+    if (!filingState?.filings?.length) {
+      target.innerHTML = '<div class="empty-state">尚未保存财报，现有分析仅使用结构化三表。</div>';
+      return;
+    }
+    target.innerHTML = filingState.filings.map((filing) => `<article class="filing-record"><div><strong>${escapeHTML(filing.title)}</strong><p>${escapeHTML(filing.period || "报告期未知")} · ${filing.pageCount || 0}页 · ${formatBytes(filing.byteSize)} · ${filing.acquisition === "upload" ? "本机选择" : "自动读取"}</p><p>${escapeHTML(filing.source || "财报原文")} · ${filing.blob ? "PDF原文已离线保留" : "仅保留解析结果"}</p></div><div class="filing-record-actions">${filing.officialUrl ? `<a href="${escapeHTML(filing.officialUrl)}" target="_blank" rel="noopener noreferrer">官方披露</a>` : ""}${filing.announcementUrl ? `<a href="${escapeHTML(filing.announcementUrl)}" target="_blank" rel="noopener noreferrer">索引页</a>` : ""}<button type="button" data-delete-filing="${escapeHTML(filing.id)}">删除</button></div></article>`).join("");
+    $$('[data-delete-filing]', target).forEach((button) => button.addEventListener("click", async () => {
+      if (!confirm("仅删除当前设备中的这份财报、逐页文字和证据，确定继续？")) return;
+      try {
+        const next = await Filings.deleteFiling(state.symbol, button.dataset.deleteFiling, state.research);
+        renderFilingState(next); showToast("本机财报与证据已删除");
+      } catch (error) { showToast(`删除失败：${error.message || error}`, 5000); }
+    }));
+  }
+
+  function renderEvidenceList(filingState) {
+    const target = $("#filing-evidence-list");
+    const rows = (filingState?.evidence || []).filter((item) => state.evidenceFilter === "all" || item.status === state.evidenceFilter);
+    target.innerHTML = rows.length ? rows.map((item) => `<button class="evidence-card ${escapeHTML(item.status)}" type="button" data-evidence-id="${escapeHTML(item.id)}"><div><strong>${escapeHTML(item.label)}</strong><span class="status-tag ${evidenceStatusClass(item.status)}">${escapeHTML(Filings.statusLabel(item.status))}</span></div><p>${escapeHTML(item.excerpt.slice(0, 230))}</p><small>${escapeHTML(item.reportTitle)} · p.${item.sourcePage} · ${escapeHTML(item.section || "财报正文")}${item.verification === "user" ? " · 用户已复核" : ""}${item.calculationEligible ? " · 可进入勾稽" : item.reviewReasons?.length ? ` · ${escapeHTML(item.reviewReasons.join("、"))}` : ""}</small></button>`).join("") : '<div class="empty-state">当前筛选没有证据。</div>';
+    $$('[data-evidence-id]', target).forEach((button) => button.addEventListener("click", () => openEvidenceDialog(button.dataset.evidenceId)));
+  }
+
+  function renderFilingState(filingState) {
+    state.filingState = filingState;
+    const analysis = filingState?.analysis;
+    $("#filing-status-label").textContent = analysis?.hasAnnual ? "完整年报已深读" : filingState?.filings?.length ? "已读定期报告，缺完整年报" : "尚未深读完整财报";
+    $("#filing-status-label").className = `status-tag ${analysis?.hasAnnual ? "covered" : "partial"}`;
+    $("#filing-coverage").textContent = `原文证据覆盖 ${analysis?.evidenceCoverage ?? 0}%`;
+    $("#filing-storage").textContent = `本机保存 ${filingState?.filings?.length || 0} 份 · ${filingState?.evidence?.length || 0} 条证据`;
+    renderFilingLibrary(filingState);
+    renderFilingAnalysis(filingState);
+    renderEvidenceList(filingState);
+    if (state.research) { renderDeepOverview(state.research); renderInformation(state.research); }
+  }
+
+  async function loadFilingState(research) {
+    const current = await Data.getFilingState(research.symbol);
+    if (current.filings.length || current.evidence.length) {
+      const analysis = current.analysis?.version === Filings.ENGINE_VERSION ? current.analysis : Filings.buildDeepAnalysisV2(research, current.evidence, current.filings);
+      if (analysis !== current.analysis) await Data.saveFilingAnalysis(research.symbol, analysis);
+      current.analysis = analysis;
+    }
+    renderFilingState(current);
+    return current;
+  }
+
+  async function importOneFiling(filing, source) {
+    state.filingAbortController = new AbortController();
+    const controller = state.filingAbortController;
+    $("#cancel-deep-read").hidden = false;
+    try {
+      const result = await Filings.importFiling(source || filing.automaticUrl, filing, updateFilingProgress, { signal: controller.signal, keepBlob: source instanceof Blob || Boolean($("#keep-auto-pdf")?.checked) });
+      const next = await Filings.rebuildAnalysis(state.research);
+      renderFilingState(next);
+      if (state.filingDiscovery) renderFilingCandidates(state.filingDiscovery);
+      return result;
+    } catch (error) {
+      if (controller.signal.aborted) throw new DOMException("已取消财报解析", "AbortError");
+      throw error;
+    } finally {
+      state.filingAbortController = null;
+      $("#cancel-deep-read").hidden = true;
+    }
+  }
+
+  async function runDeepRead(filings) {
+    if (!state.research || state.filingAbortController) return;
+    const discovery = state.filingDiscovery || Filings.discoverFilings(state.symbol, state.research.information?.items || []);
+    renderFilingCandidates(discovery);
+    const selected = filings || discovery.preferred;
+    if (!selected.length) { showToast("没有可自动读取的完整报告，请选择已下载的官方PDF", 5000); return; }
+    let completed = 0;
+    for (const filing of selected) {
+      if (state.filingState?.filings?.some((item) => item.id === filing.id)) continue;
+      try {
+        await importOneFiling(filing);
+        completed += 1;
+      } catch (error) {
+        if (error.name === "AbortError") { showToast("财报解析已取消"); break; }
+        renderFilingCandidates(discovery, `自动读取失败：${error.message || error}。请打开公告下载PDF后选择文件。`);
+        showToast("自动读取失败，请使用“选择财报PDF”", 6000);
+        break;
+      }
+    }
+    if (completed) showToast(`已完成 ${completed} 份财报的逐页深读`, 5000);
+    setTimeout(() => updateFilingProgress({}, false), 1800);
+  }
+
+  async function handleFilingUpload(file) {
+    if (!file || !state.research || state.filingAbortController) return;
+    const title = file.name.replace(/\.pdf$/i, "");
+    const type = /半年度/.test(title) ? "half" : /第一季度/.test(title) ? "q1" : /第三季度/.test(title) ? "q3" : /年度/.test(title) ? "annual" : "periodic";
+    const year = title.match(/20\d{2}/)?.[0] || "";
+    const period = type === "annual" ? `${year}-12-31` : type === "half" ? `${year}-06-30` : type === "q1" ? `${year}-03-31` : type === "q3" ? `${year}-09-30` : "";
+    const filing = { id: `upload-${state.symbol}-${Date.now()}`, symbol: state.symbol, title, reportType: type, period, reportDate: new Date().toISOString().slice(0, 10), version: /修订|更正|更新/.test(title) ? "revised" : "original", announcementUrl: "", automaticUrl: "", source: "用户选择的财报原文", acquisition: "upload", status: "available" };
+    try {
+      await importOneFiling(filing, file); showToast("PDF已在本机完成逐页解析", 5000);
+    } catch (error) {
+      if (error.name === "AbortError") showToast("财报解析已取消");
+      else showToast(`PDF解析失败：${error.message || error}`, 7000);
+    } finally { $("#filing-upload-input").value = ""; setTimeout(() => updateFilingProgress({}, false), 1800); }
+  }
+
+  function openEvidenceDialog(evidenceId) {
+    const item = state.filingState?.evidence?.find((entry) => entry.id === evidenceId);
+    if (!item) return;
+    state.activeEvidence = item;
+    const filing = state.filingState.filings.find((entry) => entry.id === item.reportId) || {};
+    $("#evidence-dialog-title").textContent = item.label;
+    $("#evidence-dialog-meta").innerHTML = `<span>${escapeHTML(Filings.statusLabel(item.status))}</span><span>${escapeHTML(item.reportTitle)}</span><span>第 ${item.sourcePage} 页</span><span>${escapeHTML(item.scope)}</span>`;
+    $("#evidence-dialog-excerpt").textContent = item.excerpt;
+    $("#evidence-dialog-candidates").innerHTML = (item.numericCandidates || []).map((value) => `<span>${escapeHTML(value)}</span>`).join("");
+    $("#evidence-edit-label").value = item.label || "";
+    $("#evidence-edit-value").value = item.value ?? "";
+    $("#evidence-edit-unit").value = item.unit || "";
+    $("#evidence-edit-note").value = item.userNote || "";
+    const source = $("#open-evidence-source"); source.hidden = !(filing.officialUrl || filing.announcementUrl); source.href = filing.officialUrl || filing.announcementUrl || "#";
+    $("#filing-page-canvas").replaceWith($("#filing-page-canvas").cloneNode());
+    $("#filing-page-message").hidden = false; $("#filing-page-message").textContent = "点击“查看原页”后在本机渲染对应PDF页。";
+    $("#evidence-dialog").showModal();
+  }
+
+  async function confirmActiveEvidence() {
+    const item = state.activeEvidence;
+    if (!item || !state.research) return;
+    const rawValue = $("#evidence-edit-value").value.trim();
+    const parsedValue = rawValue === "" ? undefined : Number(rawValue.replace(/,/g, ""));
+    if (rawValue !== "" && !Number.isFinite(parsedValue)) {
+      showToast("修正值必须是有效数字；没有可靠数值时可以留空", 5000);
+      return;
+    }
+    try {
+      const next = await Filings.verifyEvidence(state.symbol, item.id, {
+        label: $("#evidence-edit-label").value.trim(),
+        value: parsedValue,
+        unit: $("#evidence-edit-unit").value.trim(),
+        note: $("#evidence-edit-note").value.trim()
+      }, state.research);
+      renderFilingState(next);
+      $("#evidence-dialog").close();
+      state.activeEvidence = null;
+      showToast("证据已标记为用户复核；原文页码和修改记录已保留", 5000);
+    } catch (error) {
+      showToast(`证据保存失败：${error.message || error}`, 6000);
+    }
+  }
+
+  async function renderActiveEvidencePage() {
+    const item = state.activeEvidence;
+    if (!item) return;
+    const message = $("#filing-page-message"), canvas = $("#filing-page-canvas"), button = $("#render-evidence-page");
+    message.hidden = false; message.textContent = "正在本机渲染原页…"; button.disabled = true;
+    try {
+      await Filings.renderFilingPage(state.symbol, item.reportId, item.sourcePage, canvas);
+      message.hidden = true;
+    } catch (error) {
+      message.hidden = false; message.textContent = error.message || String(error);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function renderTechnicals(research) {
     const tech = research.scores?.technical;
     if (!tech?.bars?.length) return;
@@ -337,12 +567,15 @@
   function renderInformation(research) {
     const info=research.information, items=(info?.items||[]).filter((item)=>state.infoFilter==="全部"||item.type===state.infoFilter);
     const analysis=research.analysis||{};
+    const filingAnalysis=state.filingState?.analysis;
     $("#information-source").textContent=`${info?.source||"--"} · ${info?.reportDate||"--"}`;
     $("#information-list").innerHTML=items.length?items.map((item)=>`<a class="news-item" href="${escapeHTML(item.url)}" target="_blank" rel="noopener noreferrer"><div class="news-meta"><b class="${escapeHTML(item.type)}">${escapeHTML(item.type)}</b><span>${escapeHTML(item.date)}</span><span>${escapeHTML(item.source)}</span></div><h3>${escapeHTML(item.title)}</h3>${item.summary?`<p>${escapeHTML(item.summary)}</p>`:""}<small>${escapeHTML(item.category||"查看原文")} ↗</small></a>`).join(""):'<div class="empty-state">当前分类暂无可用条目</div>';
     $("#risk-list").innerHTML=(research.signals||[]).map((item)=>`<article class="risk-item"><i></i><div><strong>${escapeHTML(item.title)}</strong><p>${escapeHTML(item.text)}</p></div><small>${escapeHTML(item.source)}</small></article>`).join("");
     $("#tracking-list").innerHTML=(analysis.tracking||[]).map((item)=>`<li>${escapeHTML(item)}</li>`).join("");
-    $("#evidence-gap-list").innerHTML=(analysis.evidenceGaps||[]).map((item)=>`<article class="gap-item"><strong>${escapeHTML(item.title)}</strong><p>${escapeHTML(item.reason)}</p><small><b>取得路径</b>${escapeHTML(item.route)}</small></article>`).join("");
-    $("#analysis-checklist").innerHTML=(analysis.checklist||[]).map((item)=>`<article class="check-item"><div><strong>${escapeHTML(item.module)}</strong><span class="status-tag ${item.status === "已覆盖" ? "covered" : item.status === "证据不足" ? "missing" : "partial"}">${escapeHTML(item.status)}</span></div><p>${escapeHTML(item.note)}</p></article>`).join("");
+    const gaps=filingAnalysis?.gaps||analysis.evidenceGaps||[];
+    $("#evidence-gap-list").innerHTML=gaps.map((item)=>`<article class="gap-item"><div><strong>${escapeHTML(item.title)}</strong>${item.status?`<span class="status-tag ${evidenceStatusClass(item.status)}">${escapeHTML(Filings.statusLabel(item.status))}</span>`:""}</div><p>${escapeHTML(item.reason)}</p><small><b>取得路径</b>${escapeHTML(item.route)}</small></article>`).join("");
+    const checklist=filingAnalysis?.modules?.map((item)=>({module:item.title,status:item.status,statusLabel:item.statusLabel,note:item.verdict}))||analysis.checklist||[];
+    $("#analysis-checklist").innerHTML=checklist.map((item)=>`<article class="check-item"><div><strong>${escapeHTML(item.module)}</strong><span class="status-tag ${item.statusLabel ? evidenceStatusClass(item.status) : item.status === "已覆盖" ? "covered" : item.status === "证据不足" ? "missing" : "partial"}">${escapeHTML(item.statusLabel||item.status)}</span></div><p>${escapeHTML(item.note)}</p></article>`).join("");
   }
 
   async function renderResearch(research) {
@@ -352,6 +585,7 @@
     button.classList.toggle("active",watched);button.setAttribute("aria-pressed",String(watched));button.textContent=watched?"★ 已自选":"＋ 自选";
     const stale=research.stale||research.cached||research.quote?.isStale;
     setDataBanner(stale?"warning":"live",stale?`显示设备缓存 · ${research.quote?.tradeDate||"未知交易日"}`:`真实数据 · 交易日 ${research.bars?.reportDate||research.quote?.tradeDate||"--"} · ${research.quote?.source||"--"}`);
+    await loadFilingState(research);
     updateStatusDialog(research,stale);
   }
 
@@ -359,13 +593,15 @@
     $("#dialog-status-title").textContent=stale?"正在使用缓存或部分降级":"真实数据已更新";
     const statementCoverage=research.fundamentals?.statementCoverage||{};
     const statementText=[["main","主要指标"],["income","利润表"],["balance","资产负债表"],["cashflow","现金流量表"]].map(([key,label])=>`${label}${statementCoverage[key]?"✓":"×"}`).join(" · ");
-    const rows=[["研究标的",`${research.quote?.name||"--"} ${research.symbol}`],["行情",`${research.quote?.source||"--"} · ${research.quote?.tradeDate||"--"}`],["财务",`${research.fundamentals?.source||"--"} · ${research.fundamentals?.reportDate||"--"}`],["三表覆盖",statementText],["穿透分析",`${research.analysis?.level||"证据不足"} · 三表字段${research.analysis?.evidenceCompleteness||0}%`],["资讯",`${research.information?.source||"--"} · ${research.information?.items?.length||0}条`],["辅助评分",research.scores?.overall==null?`证据不足 ${research.scores?.completeness||0}%`:`${research.scores.overall}分 · 完整度${research.scores.completeness}%`],["本地数据库",Data.DB_NAME],["离线缓存",$("#offline-state")?.textContent||"应用外壳缓存"]];
+    const filingAnalysis=state.filingState?.analysis;
+    const rows=[["研究标的",`${research.quote?.name||"--"} ${research.symbol}`],["行情",`${research.quote?.source||"--"} · ${research.quote?.tradeDate||"--"}`],["财务",`${research.fundamentals?.source||"--"} · ${research.fundamentals?.reportDate||"--"}`],["三表覆盖",statementText],["穿透分析",filingAnalysis?`${filingAnalysis.reportScope} · 原文证据${filingAnalysis.evidenceCoverage}%`:`${research.analysis?.level||"证据不足"} · 三表字段${research.analysis?.evidenceCompleteness||0}%`],["财报原文",`${state.filingState?.filings?.length||0}份 · ${state.filingState?.evidence?.length||0}条逐页证据`],["资讯",`${research.information?.source||"--"} · ${research.information?.items?.length||0}条`],["辅助评分",research.scores?.overall==null?`证据不足 ${research.scores?.completeness||0}%`:`${research.scores.overall}分 · 完整度${research.scores.completeness}%`],["本地数据库",`${Data.DB_NAME} · v3`],["离线缓存",$("#offline-state")?.textContent||"应用外壳缓存"]];
     $("#status-details").innerHTML=rows.map(([key,value])=>`<div><dt>${escapeHTML(key)}</dt><dd>${escapeHTML(value)}</dd></div>`).join("");
   }
 
   function exportResearchSnapshot() {
     if (!state.research) { showToast("当前没有可导出的研究数据"); return; }
-    const payload={schemaVersion:2,exportedAt:new Date().toISOString(),scope:"结构化穿透筛查（非完整研报）",research:state.research};
+    const filingState=state.filingState||{};
+    const payload={schemaVersion:3,exportedAt:new Date().toISOString(),scope:filingState.analysis?.hasAnnual?"完整财报逐页证据＋结构化三表":"结构化三表＋本机财报证据",research:state.research,filingDeepRead:{filings:(filingState.filings||[]).map(({blob,...item})=>item),evidence:filingState.evidence||[],analysis:filingState.analysis||null}};
     const blob=new Blob([JSON.stringify(payload,null,2)],{type:"application/json;charset=utf-8"});
     const url=URL.createObjectURL(blob),link=document.createElement("a");
     link.href=url;link.download=`${state.research.quote?.name||"A股研究"}-${state.symbol}-${new Date().toISOString().slice(0,10)}.json`;
@@ -375,6 +611,11 @@
   async function loadSymbol(symbol, force=false) {
     const normalized=Core.normalizeSymbol(symbol);
     if(!normalized){showToast("请输入有效的六位A股代码");return;}
+    if(normalized!==state.symbol){
+      state.filingAbortController?.abort();
+      state.filingState=null;state.filingDiscovery=null;state.activeEvidence=null;state.evidenceFilter="all";
+      $$("[data-evidence-filter]").forEach((item)=>item.classList.toggle("active",item.dataset.evidenceFilter==="all"));
+    }
     state.symbol=normalized;history.replaceState(null,"",`${location.pathname}?symbol=${encodeURIComponent(normalized)}`);
     const cached=await Data.getCachedResearch(normalized);
     if(cached) await renderResearch(cached);
@@ -411,6 +652,16 @@
     });
     $$(".range-control button").forEach((button)=>button.addEventListener("click",()=>{state.technicalRange=Number(button.dataset.range);$$(".range-control button").forEach((item)=>item.classList.toggle("active",item===button));if(state.research)renderTechnicals(state.research);}));
     $$("#info-filters button").forEach((button)=>button.addEventListener("click",()=>{state.infoFilter=button.dataset.info;$$("#info-filters button").forEach((item)=>item.classList.toggle("active",item===button));if(state.research)renderInformation(state.research);}));
+    $("#start-deep-read").addEventListener("click",()=>runDeepRead());
+    $("#filing-upload-input").addEventListener("change",(event)=>handleFilingUpload(event.target.files?.[0]));
+    $("#cancel-deep-read").addEventListener("click",()=>state.filingAbortController?.abort());
+    $$("[data-evidence-filter]").forEach((button)=>button.addEventListener("click",()=>{state.evidenceFilter=button.dataset.evidenceFilter;$$("[data-evidence-filter]").forEach((item)=>item.classList.toggle("active",item===button));renderEvidenceList(state.filingState);}));
+    const evidenceDialog=$("#evidence-dialog");
+    $("#close-evidence").addEventListener("click",()=>evidenceDialog.close());
+    evidenceDialog.addEventListener("click",(event)=>{if(event.target===evidenceDialog)evidenceDialog.close();});
+    evidenceDialog.addEventListener("close",()=>{state.activeEvidence=null;});
+    $("#confirm-evidence").addEventListener("click",confirmActiveEvidence);
+    $("#render-evidence-page").addEventListener("click",renderActiveEvidencePage);
     const dialog=$("#status-dialog");$("#open-status").addEventListener("click",()=>dialog.showModal());$("#close-status").addEventListener("click",()=>dialog.close());dialog.addEventListener("click",(event)=>{if(event.target===dialog)dialog.close();});
     window.addEventListener("online",()=>{showToast("网络已恢复");if(state.research&&Data.shouldRefresh(state.research))loadSymbol(state.symbol,true);});
     window.addEventListener("offline",()=>setDataBanner("warning","当前离线，继续显示设备缓存"));

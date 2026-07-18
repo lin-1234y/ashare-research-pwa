@@ -3,8 +3,8 @@
 
   const root = typeof window !== "undefined" ? window : globalThis;
   const DB_NAME = "ashare-research-prod-v1";
-  const DB_VERSION = 2;
-  const STORES = ["stocks", "watchlist", "recent", "quotes", "bars", "fundamentals", "information", "scores", "analyses", "meta"];
+  const DB_VERSION = 3;
+  const STORES = ["stocks", "watchlist", "recent", "quotes", "bars", "fundamentals", "information", "scores", "analyses", "filings", "filingPages", "evidence", "meta"];
   const memory = Object.fromEntries(STORES.map((name) => [name, new Map()]));
 
   const nowISO = () => new Date().toISOString();
@@ -129,6 +129,94 @@
 
   async function dbAll(store) {
     return dbAction(store, "readonly", (objectStore, map) => map ? [...map.values()] : objectStore.getAll());
+  }
+
+  async function getFilingState(symbol) {
+    const normalized = normalizeSymbol(symbol);
+    const [filings, pages, evidence] = await Promise.all([
+      dbGet("filings", normalized), dbGet("filingPages", normalized), dbGet("evidence", normalized)
+    ]);
+    return {
+      symbol: normalized,
+      filings: filings?.items || [],
+      pages: pages?.reports || {},
+      evidence: evidence?.items || [],
+      analysis: filings?.analysis || null,
+      updatedAt: filings?.updatedAt || evidence?.updatedAt || ""
+    };
+  }
+
+  async function saveFilingBundle(symbol, filing, pages, evidence) {
+    const normalized = normalizeSymbol(symbol);
+    const current = await getFilingState(normalized);
+    const previousEvidence = new Map(current.evidence.filter((item) => item.reportId === filing.id && item.verification === "user").map((item) => [item.id, item]));
+    const mergedEvidence = evidence.map((item) => previousEvidence.has(item.id) ? { ...item, ...previousEvidence.get(item.id), sourcePage: item.sourcePage, excerpt: item.excerpt } : item);
+    const filings = [...current.filings.filter((item) => item.id !== filing.id), filing].sort((a, b) => String(b.reportDate || b.period || "").localeCompare(String(a.reportDate || a.period || "")));
+    const evidenceItems = [...current.evidence.filter((item) => item.reportId !== filing.id), ...mergedEvidence];
+    const reports = { ...current.pages, [filing.id]: pages };
+    const updatedAt = nowISO();
+    await Promise.all([
+      dbPut("filings", { symbol: normalized, items: filings, analysis: current.analysis, updatedAt }),
+      dbPut("filingPages", { symbol: normalized, reports, updatedAt }),
+      dbPut("evidence", { symbol: normalized, items: evidenceItems, updatedAt })
+    ]);
+    return getFilingState(normalized);
+  }
+
+  async function saveFilingAnalysis(symbol, analysis) {
+    const normalized = normalizeSymbol(symbol);
+    const current = await dbGet("filings", normalized) || { symbol: normalized, items: [] };
+    await dbPut("filings", { ...current, symbol: normalized, analysis, updatedAt: nowISO() });
+    return analysis;
+  }
+
+  async function verifyFilingEvidence(symbol, evidenceId, correction = {}) {
+    const normalized = normalizeSymbol(symbol);
+    const current = await dbGet("evidence", normalized) || { symbol: normalized, items: [] };
+    const updatedAt = nowISO();
+    let updated = null;
+    const items = current.items.map((item) => {
+      if (item.id !== evidenceId) return item;
+      updated = {
+        ...item,
+        ...(correction.label ? { label: String(correction.label) } : {}),
+        ...(correction.value !== undefined ? { value: finite(correction.value) } : {}),
+        ...(correction.unit ? { unit: String(correction.unit) } : {}),
+        ...(correction.note ? { userNote: String(correction.note) } : {}),
+        status: "verified",
+        verification: "user",
+        verifiedAt: updatedAt
+      };
+      updated.calculationEligible = updated.kind === "tableCandidate"
+        && Number.isFinite(Number(updated.value))
+        && Boolean(updated.unit)
+        && Boolean(updated.period || updated.reportPeriod)
+        && updated.scope !== "unspecified";
+      updated.reviewReasons = updated.calculationEligible ? [] : [
+        !Number.isFinite(Number(updated.value)) ? "缺少已复核数值" : "",
+        !updated.unit ? "单位不明" : "",
+        !(updated.period || updated.reportPeriod) ? "报告期不明" : "",
+        updated.scope === "unspecified" ? "合并/母公司口径不明" : ""
+      ].filter(Boolean);
+      return updated;
+    });
+    if (!updated) throw new Error("证据不存在或已被删除");
+    await dbPut("evidence", { symbol: normalized, items, updatedAt });
+    return updated;
+  }
+
+  async function deleteFiling(symbol, filingId) {
+    const normalized = normalizeSymbol(symbol);
+    const current = await getFilingState(normalized);
+    const reports = { ...current.pages };
+    delete reports[filingId];
+    const updatedAt = nowISO();
+    await Promise.all([
+      dbPut("filings", { symbol: normalized, items: current.filings.filter((item) => item.id !== filingId), analysis: null, updatedAt }),
+      dbPut("filingPages", { symbol: normalized, reports, updatedAt }),
+      dbPut("evidence", { symbol: normalized, items: current.evidence.filter((item) => item.reportId !== filingId), updatedAt })
+    ]);
+    return getFilingState(normalized);
   }
 
   async function fetchJSON(url, timeout = 12000) {
@@ -521,11 +609,12 @@
 
   async function fetchAnnouncements(symbol) {
     const code = normalizeSymbol(symbol).slice(0, 6);
-    const payload = await fetchJSON(`https://np-anotice-stock.eastmoney.com/api/security/ann?sr=-1&page_size=20&page_index=1&ann_type=A&client_source=web&stock_list=${code}`);
+    const payload = await fetchJSON(`https://np-anotice-stock.eastmoney.com/api/security/ann?sr=-1&page_size=100&page_index=1&ann_type=A&client_source=web&stock_list=${code}`);
     return (payload?.data?.list || []).map((row) => ({
       id: row.art_code, type: "公告", title: stripTags(row.title_ch || row.title), date: dateOnly(row.notice_date),
-      source: "交易所披露索引/东方财富", category: row.columns?.map((item) => item.column_name).join("、") || "公告",
-      url: `https://data.eastmoney.com/notices/detail/${code}/${row.art_code}.html`
+      source: "东方财富公告索引", category: row.columns?.map((item) => item.column_name).join("、") || "公告",
+      url: `https://data.eastmoney.com/notices/detail/${code}/${row.art_code}.html`,
+      pdfUrl: row.art_code ? `https://pdf.dfcfw.com/pdf/H2_${row.art_code}_1.pdf` : ""
     }));
   }
 
@@ -562,7 +651,7 @@
     const errors = tasks.flatMap((task, index) => task.status === "rejected" ? [`${labels[index]}:${task.reason?.message || task.reason}`] : []);
     const items = tasks.flatMap((task) => task.status === "fulfilled" ? task.value : []).sort((a, b) => b.date.localeCompare(a.date));
     if (!items.length) throw new Error(errors.join("；") || "资讯为空");
-    return { symbol: normalizeSymbol(symbol), items, source: "交易所披露/东方财富/公开媒体", reportDate: items[0]?.date || "", fetchedAt: nowISO(), errors };
+    return { symbol: normalizeSymbol(symbol), items, source: "东方财富公告索引/公开媒体", reportDate: items[0]?.date || "", fetchedAt: nowISO(), errors };
   }
 
   function movingAverage(values, period) {
@@ -1255,7 +1344,11 @@
   const isWatched = (symbol) => dbGet("watchlist", normalizeSymbol(symbol)).then(Boolean);
 
   const ResearchCore = { normalizeSymbol, marketFromCode, companyType, movingAverage, ema, macd, rsi, enrichBars, cagr, maxDrawdown, annualizedVolatility, buildScores, buildProfitBridge, buildDeepAnalysis };
-  const ResearchData = { searchStocks, fetchQuote, fetchBars, fetchFundamentals, fetchInformation, refreshResearch, getCachedResearch, shouldRefresh, setWatchlist, listWatchlist, listRecent, isWatched, DB_NAME };
+  const ResearchData = {
+    searchStocks, fetchQuote, fetchBars, fetchFundamentals, fetchInformation, refreshResearch, getCachedResearch, shouldRefresh,
+    setWatchlist, listWatchlist, listRecent, isWatched, getFilingState, saveFilingBundle, saveFilingAnalysis,
+    verifyFilingEvidence, deleteFiling, DB_NAME
+  };
   root.ResearchCore = ResearchCore;
   root.ResearchData = ResearchData;
   if (typeof module !== "undefined" && module.exports) module.exports = { ResearchCore, ResearchData };

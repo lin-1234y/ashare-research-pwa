@@ -121,7 +121,40 @@
       </section>
 
       <section class="view" id="view-fundamental" data-view="fundamental" aria-labelledby="tab-fundamental" hidden>
-        <section class="section-block intro-block"><span class="eyebrow">FUNDAMENTALS</span><h2>三张表穿透分析</h2><p id="fundamental-source">以公司披露报告期为准，不使用模拟预测。</p></section>
+        <section class="section-block intro-block"><span class="eyebrow">FUNDAMENTALS V2</span><h2>完整财报＋三张表穿透分析</h2><p id="fundamental-source">以公司披露报告期为准，不使用模拟预测。</p></section>
+
+        <section class="section-block filing-lab">
+          <div class="section-head"><div><span class="eyebrow">FILING EVIDENCE LAB</span><h2>财报证据中心</h2></div><small id="filing-engine-version">filing-deep-analysis-v2</small></div>
+          <p class="filing-intro">点击后在当前设备逐页读取完整财报，提取分部、量价本、现金归属、项目、税项和治理证据。PDF不会上传服务器。</p>
+          <div class="filing-status-row"><span class="status-tag partial" id="filing-status-label">尚未深读完整财报</span><span id="filing-coverage">原文证据覆盖 --</span><span id="filing-storage">本机保存 0 份</span></div>
+          <div class="filing-actions">
+            <button class="primary-button filing-action" id="start-deep-read" type="button">深读最新财报</button>
+            <label class="secondary-button filing-upload" for="filing-upload-input">选择财报PDF</label>
+            <input id="filing-upload-input" type="file" accept="application/pdf,.pdf" hidden>
+            <button class="secondary-button" id="cancel-deep-read" type="button" hidden>取消解析</button>
+          </div>
+          <label class="filing-retain-option"><input id="keep-auto-pdf" type="checkbox"><span>自动读取时同时保留PDF原文，便于完全离线查看原页（约占用报告文件大小）</span></label>
+          <div class="filing-progress" id="filing-progress" hidden><progress id="filing-progress-bar" max="100" value="0"></progress><div><strong id="filing-progress-title">准备解析</strong><small id="filing-progress-detail">--</small></div></div>
+          <div class="filing-candidates" id="filing-candidates"></div>
+          <div class="filing-library" id="filing-library"><div class="empty-state">尚未保存财报，现有分析仅使用结构化三表。</div></div>
+        </section>
+
+        <section class="section-block filing-v2" id="filing-v2-panel" hidden>
+          <div class="section-head"><div><span class="eyebrow">EVIDENCE-BACKED FUNDAMENTALS</span><h2>财报原文结论</h2></div><small id="filing-v2-meta">--</small></div>
+          <div class="filing-summary-grid" id="filing-summary-grid"></div>
+          <div class="filing-module-list" id="filing-module-list"></div>
+          <div class="section-subhead"><strong>管理层叙事核验</strong><small>公司说法与数字分开</small></div>
+          <div class="narrative-checks" id="narrative-checks"></div>
+          <div class="section-subhead"><strong>分层风险图</strong><small>近期 / 中期 / 结构性</small></div>
+          <div class="risk-map" id="filing-risk-map"></div>
+        </section>
+
+        <section class="section-block evidence-review" id="evidence-review-panel" hidden>
+          <div class="section-head"><div><span class="eyebrow">EVIDENCE REVIEW</span><h2>逐页证据审核台</h2></div><small>自动表格候选需人工确认</small></div>
+          <div class="evidence-toolbar" id="evidence-toolbar"><button class="active" type="button" data-evidence-filter="all">全部</button><button type="button" data-evidence-filter="verified">已证实</button><button type="button" data-evidence-filter="review">待复核</button></div>
+          <div class="evidence-list" id="filing-evidence-list"></div>
+        </section>
+
         <section class="metric-row" id="fundamental-metrics"></section>
 
         <section class="section-block deep-panel">
@@ -209,11 +242,27 @@
     <button class="secondary-button full-width" id="export-research" type="button">导出当前研究快照 JSON</button>
   </dialog>
 
+  <dialog class="evidence-dialog" id="evidence-dialog">
+    <div class="dialog-head"><div><span class="eyebrow">FILING EVIDENCE</span><h2 id="evidence-dialog-title">财报证据</h2></div><button class="icon-button" id="close-evidence" type="button" aria-label="关闭证据">×</button></div>
+    <div class="evidence-dialog-meta" id="evidence-dialog-meta"></div>
+    <blockquote id="evidence-dialog-excerpt"></blockquote>
+    <div class="evidence-candidates" id="evidence-dialog-candidates"></div>
+    <div class="evidence-editor">
+      <label>证据名称<input id="evidence-edit-label" type="text"></label>
+      <div><label>确认数值<input id="evidence-edit-value" type="number" step="any" inputmode="decimal" placeholder="可留空"></label><label>单位<input id="evidence-edit-unit" type="text" placeholder="元 / 万元 / 吨 / %"></label></div>
+      <label>复核备注<textarea id="evidence-edit-note" rows="2" placeholder="记录口径、表头或人工判断"></textarea></label>
+    </div>
+    <div class="evidence-dialog-actions"><button class="primary-button" id="confirm-evidence" type="button">确认这条证据</button><a class="secondary-button" id="open-evidence-source" target="_blank" rel="noopener noreferrer">打开官方披露入口</a></div>
+    <div class="filing-page-view" id="filing-page-view"><canvas id="filing-page-canvas"></canvas><p id="filing-page-message">点击“查看原页”后在本机渲染对应PDF页。</p></div>
+    <button class="secondary-button full-width" id="render-evidence-page" type="button">查看原页</button>
+  </dialog>
+
   <div class="loading-layer" id="loading-layer" hidden><div class="loading-card"><span class="spinner"></span><strong id="loading-title">正在读取真实数据</strong><small id="loading-detail">行情、财务、公告可能需要几秒钟</small></div></div>
   <div class="toast" id="toast" hidden></div>
 
   <script src="./stock-api.iife.min.js"></script>
   <script src="./data.js"></script>
+  <script src="./filings.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>
