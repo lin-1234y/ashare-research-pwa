@@ -25,6 +25,39 @@ function makeResearchInputs() {
   return { quote, fundamentals, bars: { bars: makeBars() }, information: { items: [] } };
 }
 
+function makeDeepInputs() {
+  const base = makeResearchInputs();
+  base.quote.marketCap = 1320e8;
+  const current = {
+    ...base.fundamentals.records[0], operatingCost: 20e8, grossProfit: 44e8, deductedNetProfit: 28e8,
+    salesExpense: 1e8, managementExpense: 2e8, researchExpense: .8e8, financeExpense: -.2e8, taxAndSurcharge: .5e8,
+    creditImpairment: -.1e8, assetImpairment: -.2e8, investmentIncome: 2e8, fairValueChange: 0,
+    assetDisposalIncome: .1e8, otherIncome: .4e8, totalProfit: 38e8, incomeTax: 5e8,
+    consolidatedNetProfit: 34e8, minorityProfit: 4e8, cash: 250e8, receivables: 8e8, inventory: 35e8,
+    totalLiabilities: 90e8, parentEquity: 445e8, totalEquity: 490e8, minorityEquity: 45e8,
+    interestDebt: 28e8, netCashProxy: 222e8, capex: 3e8, freeCashFlowProxy: 30e8,
+    investmentPayments: 5e8, dividendsPaid: 1e8, endingCash: 190e8
+  };
+  const previous = {
+    period: "2025-03-31", reportType: "一季报", revenue: 33e8, operatingCost: 19e8, grossProfit: 14e8,
+    netProfit: 12e8, deductedNetProfit: 11e8, operatingCash: 10e8, revenueYoY: -5, profitYoY: -10,
+    salesExpense: .7e8, managementExpense: 1.6e8, researchExpense: .6e8, financeExpense: 0, taxAndSurcharge: .3e8,
+    creditImpairment: -.05e8, assetImpairment: -.1e8, investmentIncome: .5e8, fairValueChange: 0,
+    assetDisposalIncome: 0, otherIncome: .2e8, totalProfit: 15e8, incomeTax: 2e8,
+    consolidatedNetProfit: 13e8, minorityProfit: 1e8, cash: 200e8, receivables: 6e8, inventory: 28e8,
+    totalAssets: 500e8, totalLiabilities: 95e8, parentEquity: 370e8, totalEquity: 405e8, minorityEquity: 35e8,
+    interestDebt: 30e8, netCashProxy: 170e8, capex: 2e8, freeCashFlowProxy: 8e8,
+    investmentPayments: 2e8, dividendsPaid: 0, endingCash: 175e8
+  };
+  base.fundamentals = {
+    ...base.fundamentals,
+    records: [current, previous, ...base.fundamentals.records.slice(1)],
+    source: "东方财富结构化财务披露", fetchedAt: "2026-07-18T00:00:00Z",
+    statementCoverage: { main: true, income: true, balance: true, cashflow: true }
+  };
+  return base;
+}
+
 test("normalizes Shanghai, Shenzhen and Beijing symbols", () => {
   assert.equal(ResearchCore.normalizeSymbol("600519"), "600519.SH");
   assert.equal(ResearchCore.normalizeSymbol("sz000792"), "000792.SZ");
@@ -66,4 +99,52 @@ test("does not publish an overall score when evidence is incomplete", () => {
   assert.ok(scores.completeness < 70);
   assert.equal(scores.overall, null);
   assert.ok(scores.missing.length > 0);
+});
+
+test("builds an attributable-profit bridge from comparable periods", () => {
+  const inputs = makeDeepInputs();
+  const bridge = ResearchCore.buildProfitBridge(inputs.fundamentals.records);
+  assert.equal(bridge.available, true);
+  assert.equal(bridge.currentPeriod, "2026-03-31");
+  assert.equal(bridge.comparePeriod, "2025-03-31");
+  assert.equal(bridge.actualChange, 18e8);
+  assert.ok(bridge.items.some((item) => item.key === "tax"));
+  assert.ok(Number.isFinite(bridge.remainder));
+});
+
+test("labels automated deep analysis as screening and preserves evidence gaps", () => {
+  const inputs = makeDeepInputs();
+  const analysis = ResearchCore.buildDeepAnalysis(...Object.values(inputs));
+  assert.equal(analysis.reportScope, "结构化穿透筛查（非完整研报）");
+  assert.ok(analysis.evidenceCompleteness >= 70);
+  assert.ok(analysis.evidenceGaps.some((item) => item.title.includes("分部价量本")));
+  assert.ok(analysis.checklist.some((item) => item.status === "证据不足"));
+  assert.equal(analysis.scenarios.available, true);
+});
+
+test("uses financial-industry evidence instead of industrial cash and inventory rules", () => {
+  const inputs = makeDeepInputs();
+  inputs.quote = { ...inputs.quote, symbol: "600036.SH", name: "招商银行", industry: "股份制银行", companyType: "bank", pb: 1.1, pe: 7 };
+  inputs.fundamentals.records[0] = {
+    ...inputs.fundamentals.records[0], netInterestMargin: 1.9, nonPerformingLoan: .94,
+    provisionCoverage: 410, capitalAdequacy: 18
+  };
+  const analysis = ResearchCore.buildDeepAnalysis(...Object.values(inputs));
+  assert.ok(analysis.quality.items.some((item) => item.key === "npl"));
+  assert.ok(!analysis.quality.items.some((item) => item.key === "ocf"));
+  assert.match(analysis.cashUse.verdict, /金融企业/);
+  assert.ok(analysis.evidenceGaps.some((item) => item.title.includes("风险资产")));
+});
+
+test("does not call a negative-over-negative cash ratio strong", () => {
+  const inputs = makeDeepInputs();
+  inputs.quote = { ...inputs.quote, name: "亏损公司", pe: null };
+  inputs.fundamentals.records[0] = {
+    ...inputs.fundamentals.records[0], netProfit: -10e8, deductedNetProfit: -12e8,
+    operatingCash: -20e8, freeCashFlowProxy: -24e8
+  };
+  const analysis = ResearchCore.buildDeepAnalysis(...Object.values(inputs));
+  assert.equal(analysis.quality.items.find((item) => item.key === "ocf").value, null);
+  assert.match(analysis.quality.verdict, /归母利润为负/);
+  assert.match(analysis.oneLineVerdict, /归母亏损/);
 });

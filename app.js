@@ -6,7 +6,27 @@
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
   const COLORS = { grid: "#2d291d", muted: "#8e8879", gold: "#f4cd69", magenta: "#ff4fa3", cyan: "#39d6d0", red: "#ff4967", green: "#34d399", white: "#f6f1df", base: "#080806" };
+  const FONT_SCALE_KEY = "ashareResearchPwa.fontScale";
   const state = { symbol: Core.normalizeSymbol(new URLSearchParams(location.search).get("symbol")) || "000792.SZ", research: null, technicalRange: 120, infoFilter: "全部", searching: false };
+
+  function applyFontScale(value, persist = false) {
+    const scale = value === "large" ? "large" : "comfortable";
+    document.documentElement.dataset.fontScale = scale;
+    const button = $("#font-scale-toggle");
+    if (button) {
+      const large = scale === "large";
+      button.setAttribute("aria-pressed", String(large));
+      button.setAttribute("aria-label", large ? "切换为舒适字体" : "切换为大字");
+      button.title = large ? "当前为大字，点击恢复舒适字体" : "当前为舒适字体，点击切换大字";
+    }
+    if (persist) {
+      try { localStorage.setItem(FONT_SCALE_KEY, scale); } catch (_) { /* 显示偏好无法持久化时仍保持当前会话 */ }
+    }
+    return scale;
+  }
+
+  const chartLabelSize = () => document.documentElement.dataset.fontScale === "large" ? 14 : 12;
+  const chartLeftMargin = () => document.documentElement.dataset.fontScale === "large" ? 52 : 48;
 
   const escapeHTML = (value) => String(value ?? "").replace(/[&<>'"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[char]));
   const n = (value, digits = 1) => Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : "--";
@@ -18,6 +38,18 @@
     if (Math.abs(amount) >= 1e8) return `${(amount / 1e8).toFixed(1)}亿`;
     if (Math.abs(amount) >= 1e4) return `${(amount / 1e4).toFixed(1)}万`;
     return amount.toFixed(0);
+  };
+  const signedMoney = (value) => {
+    if (!Number.isFinite(Number(value))) return "缺失";
+    const amount = Number(value);
+    return `${amount > 0 ? "+" : ""}${money(amount)}`;
+  };
+  const analysisValue = (item) => {
+    if (!item || !Number.isFinite(Number(item.value))) return "缺失";
+    if (item.unit === "currency") return money(item.value);
+    if (item.unit === "x") return `${Number(item.value).toFixed(2)}x`;
+    if (item.unit === "%") return `${Number(item.value).toFixed(1)}%`;
+    return n(item.value, 2);
   };
   const dateTime = (value) => value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "--";
 
@@ -112,7 +144,7 @@
     return [0, .25, .5, .75, 1].map((ratio) => {
       const y = plot.top + plot.height * ratio;
       const value = max - (max - min) * ratio;
-      return `<line x1="${plot.left}" y1="${y}" x2="${plot.right}" y2="${y}" stroke="${COLORS.grid}"/><text x="${plot.left - 4}" y="${y + 3}" fill="${COLORS.muted}" font-size="8" text-anchor="end">${formatter(value)}</text>`;
+      return `<line x1="${plot.left}" y1="${y}" x2="${plot.right}" y2="${y}" stroke="${COLORS.grid}"/><text x="${plot.left - 5}" y="${y + 4}" fill="${COLORS.muted}" font-size="${chartLabelSize()}" text-anchor="end">${formatter(value)}</text>`;
     }).join("");
   }
 
@@ -133,7 +165,7 @@
       return;
     }
     const width = 360, height = options.height || 210;
-    const plot = chartScaffold(width, height, { left: 37, right: 9, top: 12, bottom: 26 });
+    const plot = chartScaffold(width, height, { left: chartLeftMargin(), right: 10, top: 12, bottom: chartLabelSize() + 20 });
     const all = series.flatMap((item) => item.values).filter((value) => value != null && Number.isFinite(value));
     let min = options.zeroBase === false ? Math.min(...all) : Math.min(0, ...all);
     let max = Math.max(...all);
@@ -141,19 +173,19 @@
     const pad = (max - min) * .08; max += pad; if (options.zeroBase === false) min -= pad;
     const x = (index) => plot.left + plot.width * index / Math.max(1, labels.length - 1);
     const y = (value) => plot.bottom - (value - min) / (max - min) * plot.height;
-    target.innerHTML = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">${gridMarkup(plot,min,max,options.formatter)}${series.map((item) => `<path d="${linePath(item.values,x,y)}" fill="none" stroke="${item.color}" stroke-width="${item.width || 2}" vector-effect="non-scaling-stroke"/>${item.values.map((value,index) => value == null ? "" : `<circle cx="${x(index)}" cy="${y(value)}" r="2.2" fill="${item.color}"/>`).join("")}`).join("")}${labels.map((label,index) => `<text x="${x(index)}" y="${height - 7}" fill="${COLORS.muted}" font-size="8" text-anchor="middle">${escapeHTML(label)}</text>`).join("")}</svg>`;
+    target.innerHTML = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">${gridMarkup(plot,min,max,options.formatter)}${series.map((item) => `<path d="${linePath(item.values,x,y)}" fill="none" stroke="${item.color}" stroke-width="${item.width || 2}" vector-effect="non-scaling-stroke"/>${item.values.map((value,index) => value == null ? "" : `<circle cx="${x(index)}" cy="${y(value)}" r="2.2" fill="${item.color}"/>`).join("")}`).join("")}${labels.map((label,index) => `<text x="${x(index)}" y="${height - 8}" fill="${COLORS.muted}" font-size="${chartLabelSize()}" text-anchor="middle">${escapeHTML(label)}</text>`).join("")}</svg>`;
   }
 
   function renderPriceChart(rows) {
     const width = 360, height = 270;
-    const plot = chartScaffold(width, height, { left: 37, right: 9, top: 12, bottom: 27 });
+    const plot = chartScaffold(width, height, { left: chartLeftMargin(), right: 10, top: 12, bottom: chartLabelSize() + 21 });
     const values = rows.flatMap((row) => [row.close, row.ma20, row.ma60]).filter((value) => value != null);
     if (!values.length) return;
     const min = Math.min(...values) * .985, max = Math.max(...values) * 1.015;
     const x = (index) => plot.left + plot.width * index / Math.max(1, rows.length - 1);
     const y = (value) => plot.bottom - (value - min) / (max - min || 1) * plot.height;
     const target = $("#price-chart");
-    target.innerHTML = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">${gridMarkup(plot,min,max,(value)=>price(value))}<path d="${linePath(rows.map((row)=>row.close),x,y)}" fill="none" stroke="${COLORS.white}" stroke-width="2" vector-effect="non-scaling-stroke"/><path d="${linePath(rows.map((row)=>row.ma20),x,y)}" fill="none" stroke="${COLORS.gold}" stroke-width="1.7" vector-effect="non-scaling-stroke"/><path d="${linePath(rows.map((row)=>row.ma60),x,y)}" fill="none" stroke="${COLORS.cyan}" stroke-width="1.5" vector-effect="non-scaling-stroke"/><g id="price-cursor" opacity="0"><line y1="${plot.top}" y2="${plot.bottom}" stroke="${COLORS.magenta}" stroke-dasharray="3 3"/><circle r="4" fill="${COLORS.magenta}" stroke="#fff" stroke-width="1.2"/></g><text x="${plot.left}" y="${height-7}" fill="${COLORS.muted}" font-size="8">${rows[0].date.slice(5)}</text><text x="${plot.right}" y="${height-7}" fill="${COLORS.muted}" font-size="8" text-anchor="end">${rows.at(-1).date.slice(5)}</text><rect x="${plot.left}" y="${plot.top}" width="${plot.width}" height="${plot.height}" fill="transparent" id="price-hit"/></svg>`;
+    target.innerHTML = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">${gridMarkup(plot,min,max,(value)=>price(value))}<path d="${linePath(rows.map((row)=>row.close),x,y)}" fill="none" stroke="${COLORS.white}" stroke-width="2" vector-effect="non-scaling-stroke"/><path d="${linePath(rows.map((row)=>row.ma20),x,y)}" fill="none" stroke="${COLORS.gold}" stroke-width="1.7" vector-effect="non-scaling-stroke"/><path d="${linePath(rows.map((row)=>row.ma60),x,y)}" fill="none" stroke="${COLORS.cyan}" stroke-width="1.5" vector-effect="non-scaling-stroke"/><g id="price-cursor" opacity="0"><line y1="${plot.top}" y2="${plot.bottom}" stroke="${COLORS.magenta}" stroke-dasharray="3 3"/><circle r="4" fill="${COLORS.magenta}" stroke="#fff" stroke-width="1.2"/></g><text x="${plot.left}" y="${height-8}" fill="${COLORS.muted}" font-size="${chartLabelSize()}">${rows[0].date.slice(5)}</text><text x="${plot.right}" y="${height-8}" fill="${COLORS.muted}" font-size="${chartLabelSize()}" text-anchor="end">${rows.at(-1).date.slice(5)}</text><rect x="${plot.left}" y="${plot.top}" width="${plot.width}" height="${plot.height}" fill="transparent" id="price-hit"/></svg>`;
     const svg = $("svg", target), hit = $("#price-hit", target), cursor = $("#price-cursor", target);
     const showAt = (clientX) => {
       const rect = svg.getBoundingClientRect();
@@ -176,8 +208,8 @@
   }
 
   function renderRsiChart(rows) {
-    const width=360,height=130,plot=chartScaffold(width,height,{left:37,right:9,top:8,bottom:18}),x=(index)=>plot.left+plot.width*index/Math.max(1,rows.length-1),y=(value)=>plot.bottom-value/100*plot.height;
-    $("#rsi-chart").innerHTML=`<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none"><rect x="${plot.left}" y="${y(70)}" width="${plot.width}" height="${y(30)-y(70)}" fill="${COLORS.gold}" fill-opacity=".035"/><line x1="${plot.left}" y1="${y(70)}" x2="${plot.right}" y2="${y(70)}" stroke="${COLORS.red}" stroke-dasharray="3 3"/><line x1="${plot.left}" y1="${y(30)}" x2="${plot.right}" y2="${y(30)}" stroke="${COLORS.green}" stroke-dasharray="3 3"/><path d="${linePath(rows.map((row)=>row.rsi),x,y)}" fill="none" stroke="${COLORS.magenta}" stroke-width="1.8"/><text x="${plot.left-4}" y="${y(70)+3}" fill="${COLORS.muted}" font-size="8" text-anchor="end">70</text><text x="${plot.left-4}" y="${y(30)+3}" fill="${COLORS.muted}" font-size="8" text-anchor="end">30</text></svg>`;
+    const width=360,height=130,plot=chartScaffold(width,height,{left:chartLeftMargin(),right:10,top:8,bottom:20}),x=(index)=>plot.left+plot.width*index/Math.max(1,rows.length-1),y=(value)=>plot.bottom-value/100*plot.height;
+    $("#rsi-chart").innerHTML=`<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none"><rect x="${plot.left}" y="${y(70)}" width="${plot.width}" height="${y(30)-y(70)}" fill="${COLORS.gold}" fill-opacity=".035"/><line x1="${plot.left}" y1="${y(70)}" x2="${plot.right}" y2="${y(70)}" stroke="${COLORS.red}" stroke-dasharray="3 3"/><line x1="${plot.left}" y1="${y(30)}" x2="${plot.right}" y2="${y(30)}" stroke="${COLORS.green}" stroke-dasharray="3 3"/><path d="${linePath(rows.map((row)=>row.rsi),x,y)}" fill="none" stroke="${COLORS.magenta}" stroke-width="1.8"/><text x="${plot.left-5}" y="${y(70)+4}" fill="${COLORS.muted}" font-size="${chartLabelSize()}" text-anchor="end">70</text><text x="${plot.left-5}" y="${y(30)+4}" fill="${COLORS.muted}" font-size="${chartLabelSize()}" text-anchor="end">30</text></svg>`;
   }
 
   function renderHeader(research) {
@@ -197,14 +229,34 @@
     return ({ industrial: "普通公司", bank: "银行", broker: "券商", insurance: "保险" })[template] || "普通公司";
   }
 
+  function renderDeepOverview(research) {
+    const analysis = research.analysis;
+    if (!analysis) return;
+    $("#analysis-level").textContent = analysis.level || "证据不足";
+    $("#deep-verdict").textContent = analysis.oneLineVerdict || "当前无法形成穿透结论";
+    $("#analysis-scope").textContent = `${analysis.reportScope || "结构化筛查"}。自动分析不读取本地研究库内容，不把缺失的分部、项目或治理数据填成默认值。`;
+    $("#analysis-report-date").textContent = `财务截止 ${analysis.reportDate || "--"}`;
+    $("#analysis-confidence").textContent = `三表字段覆盖 ${analysis.evidenceCompleteness || 0}%`;
+    $("#analysis-version").textContent = `公式 ${analysis.version || "--"}`;
+    $("#five-answer-grid").innerHTML = (analysis.fiveAnswers || []).map((item, index) => `
+      <article class="answer-card">
+        <div><span>0${index + 1}</span><b class="status-tag ${item.status === "已覆盖" ? "covered" : item.status === "证据不足" ? "missing" : "partial"}">${escapeHTML(item.status)}</b></div>
+        <h3>${escapeHTML(item.question)}</h3><p>${escapeHTML(item.answer)}</p><small>${escapeHTML(item.evidence)}</small>
+      </article>`).join("") || '<div class="empty-state">五个核心问题暂无足够数据</div>';
+    $("#lens-grid").innerHTML = (analysis.lenses || []).map((item) => `<article class="lens-card"><div><span>${escapeHTML(item.name)}</span><strong>${escapeHTML(item.stance)}</strong></div><p>${escapeHTML(item.basis)}</p></article>`).join("");
+    $("#cycle-grid").innerHTML = (analysis.cycles || []).map((item) => `<article class="cycle-card ${item.stage === "证据不足" ? "missing" : ""}"><span>${escapeHTML(item.name)}</span><strong>${escapeHTML(item.stage)}</strong><p>${escapeHTML(item.evidence)}</p></article>`).join("");
+    $("#falsification-list").innerHTML = (analysis.falsification || []).map((item) => `<article class="falsification-item"><div><strong>${escapeHTML(item.thesis)}</strong><small>${escapeHTML(item.frequency)}</small></div><p><b>软降级</b>${escapeHTML(item.soft)}</p><p><b>硬证伪</b>${escapeHTML(item.hard)}</p></article>`).join("");
+  }
+
   function renderOverview(research) {
+    renderDeepOverview(research);
     const scores = research.scores;
     const overall = scores?.overall;
     $("#overall-score").textContent = overall == null ? "--" : overall;
     $("#overall-ring").style.setProperty("--score-angle", `${(overall || 0) * 3.6}deg`);
     const label = overall == null ? "证据不足" : overall >= 80 ? "质量突出" : overall >= 70 ? "稳健观察" : overall >= 60 ? "中性跟踪" : "谨慎验证";
     $("#overall-label").textContent = label;
-    $("#overall-summary").textContent = overall == null ? `必要指标完整度 ${scores?.completeness || 0}%，不足时不输出综合分。` : "综合分由真实财务、估值、日线技术与风险规则计算；风险分采用反向权重。";
+    $("#overall-summary").textContent = overall == null ? `辅助指标完整度 ${scores?.completeness || 0}%，不足时不输出筛选分。` : "该分数只用于快速筛选；正式判断以上方利润桥、现金桥、估值与证伪为准。";
     $("#score-template").textContent = `行业模板 ${templateLabel(scores?.template)}`;
     $("#score-completeness").textContent = `数据完整度 ${scores?.completeness || 0}%`;
     $("#score-grid").innerHTML = (scores?.dimensions || []).map((item) => `<article class="score-card ${item.key === "risk" ? "risk" : ""}"><button class="score-button" type="button" aria-expanded="false"><div><small>${escapeHTML(item.subtitle)}</small><h3>${escapeHTML(item.label)}</h3><small>完整度 ${item.completeness}%</small></div><strong class="score-value">${item.value == null ? "--" : item.value}</strong></button><div class="score-bar"><i style="width:${item.value || 0}%"></i></div><div class="score-detail" hidden><p>权重 ${item.weight}% · 计算时间 ${escapeHTML(dateTime(scores.calculatedAt))}</p>${item.rules.map((rule) => `<div class="rule-row ${rule.tone}"><div><strong>${escapeHTML(rule.label)}</strong><small>${escapeHTML(rule.threshold)}</small></div><div class="rule-points"><b>${escapeHTML(rule.value)}</b><br>${rule.available ? `${n(rule.points,0)}/${rule.maxPoints}` : "未计分"}</div></div>`).join("")}</div></article>`).join("");
@@ -221,11 +273,42 @@
     $("#overview-signals").innerHTML = (research.signals || []).map((item) => `<article class="signal-item ${item.tone}"><i></i><div><strong>${escapeHTML(item.title)}</strong><p>${escapeHTML(item.text)}</p></div><small>${escapeHTML(item.source)}</small></article>`).join("");
   }
 
+  function renderDeepFundamentals(research) {
+    const analysis = research.analysis;
+    if (!analysis) return;
+    const bridge = analysis.bridge || {};
+    $("#profit-bridge-period").textContent = bridge.available ? `${bridge.comparePeriod} → ${bridge.currentPeriod} · 覆盖${bridge.coverage}%` : "同口径不足";
+    $("#profit-bridge-verdict").textContent = bridge.verdict || bridge.gap || "缺少同口径数据";
+    $("#profit-bridge-list").innerHTML = bridge.available ? bridge.items.map((item) => `<article class="bridge-item ${item.value > 0 ? "positive" : item.value < 0 ? "negative" : "neutral"}"><div><span>${escapeHTML(item.nature)}</span><strong>${escapeHTML(item.label)}</strong><small>${escapeHTML(item.formula)}</small></div><b>${signedMoney(item.value)}</b><p>${escapeHTML(item.note)}</p></article>`).join("") : '<div class="empty-state">利润桥无法建立，已保留证据缺口</div>';
+
+    const quality = analysis.quality || {};
+    $("#quality-verdict").textContent = quality.verdict || "";
+    $("#quality-grid").innerHTML = (quality.items || []).map((item) => `<article class="quality-item ${item.tone || "neutral"}"><span>${escapeHTML(item.label)}</span><strong>${analysisValue(item)}</strong><small>${escapeHTML(item.formula)}</small></article>`).join("");
+
+    const cashUse = analysis.cashUse || {};
+    $("#cash-use-period").textContent = cashUse.period || "--";
+    $("#cash-use-verdict").textContent = cashUse.verdict || "";
+    $("#cash-use-grid").innerHTML = (cashUse.items || []).map((item) => `<article class="cash-use-item ${item.direction}"><span>${escapeHTML(item.category)}</span><strong>${escapeHTML(item.label)}</strong><b>${item.available ? money(item.value) : "缺失"}</b></article>`).join("");
+    $("#cash-use-limitation").textContent = cashUse.limitation || "";
+
+    const asset = analysis.assetQuality || {};
+    $("#asset-period").textContent = asset.period || "--";
+    $("#asset-verdict").textContent = asset.verdict || "";
+    $("#asset-quality-grid").innerHTML = (asset.metrics || []).map((item) => `<article class="quality-item ${item.available ? "neutral" : "missing"}"><span>${escapeHTML(item.label)}</span><strong>${analysisValue(item)}</strong><small>${escapeHTML(item.formula)}</small></article>`).join("");
+    $("#asset-limitation").textContent = asset.limitation || "";
+
+    $("#business-reality-list").innerHTML = (analysis.businessReality || []).map((item) => `<details class="reality-item"><summary><span>${escapeHTML(item.metric)}</span><strong>${escapeHTML(item.reality)}</strong></summary><div><p><b>投资意义</b>${escapeHTML(item.implication)}</p><p><b>替代解释</b>${escapeHTML(item.alternative)}</p><p><b>下一验证</b>${escapeHTML(item.next)}</p></div></details>`).join("");
+
+    const scenarios = analysis.scenarios || {};
+    $("#scenario-grid").innerHTML = scenarios.available ? scenarios.scenarios.map((item) => `<article class="scenario-card ${item.key}"><span>${escapeHTML(item.label)}</span><strong>${money(item.profit)}</strong><small>${item.impliedPE == null ? "PE N/M" : `当前市值对应 ${n(item.impliedPE, 1)}x`}</small></article>`).join("") : `<div class="empty-state">${escapeHTML(scenarios.gap || "历史盈利数据不足")}</div>`;
+    $("#scenario-note").textContent = scenarios.note || "历史分布不足时不输出情景。";
+  }
+
   function renderFundamentals(research) {
     const financials = research.fundamentals;
     const records = financials?.records || [];
     const current = records[0] || {}, annual = records.filter((row) => /年报/.test(row.reportType)).slice(0,5).reverse();
-    $("#fundamental-source").textContent = `${financials?.source || "--"} · 最近报告期 ${financials?.reportDate || "--"} · 获取 ${dateTime(financials?.fetchedAt)}`;
+    $("#fundamental-source").textContent = `${financials?.source || "--"} · 最近报告期 ${financials?.reportDate || "--"} · 获取 ${dateTime(financials?.fetchedAt)} · 结构化数据需回到财报原文复核`;
     const metrics = [["营业收入",money(current.revenue),`同比 ${pct(current.revenueYoY)}`],["归母利润",money(current.netProfit),`同比 ${pct(current.profitYoY)}`],["经营现金流",money(current.operatingCash),current.reportType || "--"],["ROE",pct(current.roe),"加权口径"],["毛利率",pct(current.grossMargin),"披露口径"],["负债率",pct(current.debtRatio),"期末口径"]];
     $("#fundamental-metrics").innerHTML = metrics.map(([label,value,note])=>`<article class="metric-tile"><span>${label}</span><strong>${value}</strong><small>${escapeHTML(note)}</small></article>`).join("");
     const labels = annual.map((row)=>row.period.slice(0,4));
@@ -233,6 +316,7 @@
     renderMultiLineChart("#cash-chart",labels,[{values:annual.map((row)=>row.operatingCash==null?null:row.operatingCash/1e8),color:COLORS.cyan},{values:annual.map((row)=>row.netProfit/1e8),color:COLORS.magenta}],{formatter:(value)=>n(value,0)});
     renderMultiLineChart("#ratio-chart",labels,[{values:annual.map((row)=>row.grossMargin),color:COLORS.red},{values:annual.map((row)=>row.roe),color:COLORS.gold},{values:annual.map((row)=>row.debtRatio),color:COLORS.green}],{zeroBase:false,formatter:(value)=>n(value,0)});
     $("#period-table-body").innerHTML = records.slice(0,12).map((row)=>`<tr><td>${escapeHTML(row.period)}</td><td>${escapeHTML(row.reportType)}</td><td>${money(row.revenue)}</td><td>${money(row.netProfit)}</td><td>${pct(row.roe)}</td></tr>`).join("");
+    renderDeepFundamentals(research);
   }
 
   function renderTechnicals(research) {
@@ -252,9 +336,13 @@
 
   function renderInformation(research) {
     const info=research.information, items=(info?.items||[]).filter((item)=>state.infoFilter==="全部"||item.type===state.infoFilter);
+    const analysis=research.analysis||{};
     $("#information-source").textContent=`${info?.source||"--"} · ${info?.reportDate||"--"}`;
     $("#information-list").innerHTML=items.length?items.map((item)=>`<a class="news-item" href="${escapeHTML(item.url)}" target="_blank" rel="noopener noreferrer"><div class="news-meta"><b class="${escapeHTML(item.type)}">${escapeHTML(item.type)}</b><span>${escapeHTML(item.date)}</span><span>${escapeHTML(item.source)}</span></div><h3>${escapeHTML(item.title)}</h3>${item.summary?`<p>${escapeHTML(item.summary)}</p>`:""}<small>${escapeHTML(item.category||"查看原文")} ↗</small></a>`).join(""):'<div class="empty-state">当前分类暂无可用条目</div>';
     $("#risk-list").innerHTML=(research.signals||[]).map((item)=>`<article class="risk-item"><i></i><div><strong>${escapeHTML(item.title)}</strong><p>${escapeHTML(item.text)}</p></div><small>${escapeHTML(item.source)}</small></article>`).join("");
+    $("#tracking-list").innerHTML=(analysis.tracking||[]).map((item)=>`<li>${escapeHTML(item)}</li>`).join("");
+    $("#evidence-gap-list").innerHTML=(analysis.evidenceGaps||[]).map((item)=>`<article class="gap-item"><strong>${escapeHTML(item.title)}</strong><p>${escapeHTML(item.reason)}</p><small><b>取得路径</b>${escapeHTML(item.route)}</small></article>`).join("");
+    $("#analysis-checklist").innerHTML=(analysis.checklist||[]).map((item)=>`<article class="check-item"><div><strong>${escapeHTML(item.module)}</strong><span class="status-tag ${item.status === "已覆盖" ? "covered" : item.status === "证据不足" ? "missing" : "partial"}">${escapeHTML(item.status)}</span></div><p>${escapeHTML(item.note)}</p></article>`).join("");
   }
 
   async function renderResearch(research) {
@@ -269,8 +357,19 @@
 
   function updateStatusDialog(research,stale) {
     $("#dialog-status-title").textContent=stale?"正在使用缓存或部分降级":"真实数据已更新";
-    const rows=[["研究标的",`${research.quote?.name||"--"} ${research.symbol}`],["行情",`${research.quote?.source||"--"} · ${research.quote?.tradeDate||"--"}`],["财务",`${research.fundamentals?.source||"--"} · ${research.fundamentals?.reportDate||"--"}`],["资讯",`${research.information?.source||"--"} · ${research.information?.items?.length||0}条`],["评分",research.scores?.overall==null?`证据不足 ${research.scores?.completeness||0}%`:`${research.scores.overall}分 · 完整度${research.scores.completeness}%`],["本地数据库",Data.DB_NAME],["离线缓存",$("#offline-state")?.textContent||"应用外壳缓存"]];
+    const statementCoverage=research.fundamentals?.statementCoverage||{};
+    const statementText=[["main","主要指标"],["income","利润表"],["balance","资产负债表"],["cashflow","现金流量表"]].map(([key,label])=>`${label}${statementCoverage[key]?"✓":"×"}`).join(" · ");
+    const rows=[["研究标的",`${research.quote?.name||"--"} ${research.symbol}`],["行情",`${research.quote?.source||"--"} · ${research.quote?.tradeDate||"--"}`],["财务",`${research.fundamentals?.source||"--"} · ${research.fundamentals?.reportDate||"--"}`],["三表覆盖",statementText],["穿透分析",`${research.analysis?.level||"证据不足"} · 三表字段${research.analysis?.evidenceCompleteness||0}%`],["资讯",`${research.information?.source||"--"} · ${research.information?.items?.length||0}条`],["辅助评分",research.scores?.overall==null?`证据不足 ${research.scores?.completeness||0}%`:`${research.scores.overall}分 · 完整度${research.scores.completeness}%`],["本地数据库",Data.DB_NAME],["离线缓存",$("#offline-state")?.textContent||"应用外壳缓存"]];
     $("#status-details").innerHTML=rows.map(([key,value])=>`<div><dt>${escapeHTML(key)}</dt><dd>${escapeHTML(value)}</dd></div>`).join("");
+  }
+
+  function exportResearchSnapshot() {
+    if (!state.research) { showToast("当前没有可导出的研究数据"); return; }
+    const payload={schemaVersion:2,exportedAt:new Date().toISOString(),scope:"结构化穿透筛查（非完整研报）",research:state.research};
+    const blob=new Blob([JSON.stringify(payload,null,2)],{type:"application/json;charset=utf-8"});
+    const url=URL.createObjectURL(blob),link=document.createElement("a");
+    link.href=url;link.download=`${state.research.quote?.name||"A股研究"}-${state.symbol}-${new Date().toISOString().slice(0,10)}.json`;
+    document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);showToast("研究快照已导出");
   }
 
   async function loadSymbol(symbol, force=false) {
@@ -304,6 +403,12 @@
     document.addEventListener("click",(event)=>{if(!event.target.closest(".search-panel"))$("#search-results").hidden=true;});
     $("#refresh-data").addEventListener("click",()=>loadSymbol(state.symbol,true));
     $("#watch-toggle").addEventListener("click",async()=>{if(!state.research)return;const watched=await Data.isWatched(state.symbol);await Data.setWatchlist({symbol:state.symbol,name:state.research.quote?.name,industry:state.research.quote?.industry},!watched);await renderResearch(state.research);await renderQuickLists();});
+    $("#export-research").addEventListener("click",exportResearchSnapshot);
+    $("#font-scale-toggle").addEventListener("click",()=>{
+      const scale=applyFontScale(document.documentElement.dataset.fontScale === "large" ? "comfortable" : "large",true);
+      if(state.research){renderFundamentals(state.research);renderTechnicals(state.research);}
+      showToast(scale === "large" ? "已切换为大字" : "已切换为舒适字体");
+    });
     $$(".range-control button").forEach((button)=>button.addEventListener("click",()=>{state.technicalRange=Number(button.dataset.range);$$(".range-control button").forEach((item)=>item.classList.toggle("active",item===button));if(state.research)renderTechnicals(state.research);}));
     $$("#info-filters button").forEach((button)=>button.addEventListener("click",()=>{state.infoFilter=button.dataset.info;$$("#info-filters button").forEach((item)=>item.classList.toggle("active",item===button));if(state.research)renderInformation(state.research);}));
     const dialog=$("#status-dialog");$("#open-status").addEventListener("click",()=>dialog.showModal());$("#close-status").addEventListener("click",()=>dialog.close());dialog.addEventListener("click",(event)=>{if(event.target===dialog)dialog.close();});
@@ -312,7 +417,7 @@
   }
 
   async function init() {
-    setupEvents();setupServiceWorker();await renderQuickLists();await loadSymbol(state.symbol);
+    applyFontScale(document.documentElement.dataset.fontScale);setupEvents();setupServiceWorker();await renderQuickLists();await loadSymbol(state.symbol);
   }
 
   init().catch((error)=>{console.error(error);setDataBanner("error",`初始化失败：${error.message||error}`);setLoading(false);});

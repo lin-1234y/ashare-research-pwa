@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#080806">
   <meta name="color-scheme" content="dark">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -12,6 +12,13 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" href="./icons/icon-180.png">
   <link rel="icon" href="./icons/icon-192.png">
+  <script>
+    try {
+      document.documentElement.dataset.fontScale = localStorage.getItem("ashareResearchPwa.fontScale") === "large" ? "large" : "comfortable";
+    } catch (_) {
+      document.documentElement.dataset.fontScale = "comfortable";
+    }
+  </script>
   <link rel="stylesheet" href="./styles.css">
   <title>A股研究</title>
 </head>
@@ -20,7 +27,10 @@
     <header class="app-header">
       <div class="brand-mark" aria-hidden="true">研</div>
       <div class="brand-copy"><span>A-SHARE RESEARCH</span><strong>A股研究</strong></div>
-      <button class="icon-button" id="open-status" type="button" aria-label="查看数据状态"><span class="status-dot" id="header-status-dot"></span></button>
+      <div class="header-actions">
+        <button class="icon-button font-scale-toggle" id="font-scale-toggle" type="button" aria-label="切换为大字" aria-pressed="false"><span aria-hidden="true">Aa</span></button>
+        <button class="icon-button" id="open-status" type="button" aria-label="查看数据状态"><span class="status-dot" id="header-status-dot"></span></button>
+      </div>
     </header>
 
     <main class="app-main">
@@ -59,10 +69,27 @@
       </div>
 
       <section class="view active" id="view-overview" data-view="overview" aria-labelledby="tab-overview">
+        <section class="research-hero laser-frame">
+          <div class="research-kicker"><span class="eyebrow">PENETRATING RESEARCH</span><span class="evidence-badge" id="analysis-level">等待三表</span></div>
+          <h2 id="deep-verdict">正在建立穿透研究结论</h2>
+          <p id="analysis-scope">结构化财务筛查不会冒充完整财报研读；无法证明的分部、项目和治理结论会明确列为证据缺口。</p>
+          <div class="research-meta"><span id="analysis-report-date">报告期 --</span><span id="analysis-confidence">证据完整度 --</span><span id="analysis-version">公式 --</span></div>
+        </section>
+
+        <section class="section-block">
+          <div class="section-head"><div><span class="eyebrow">FIVE QUESTIONS</span><h2>先回答五个核心问题</h2></div><small>事实、计算与缺口分开</small></div>
+          <div class="answer-grid" id="five-answer-grid"><div class="skeleton tall"></div></div>
+        </section>
+
+        <section class="section-block">
+          <div class="section-head"><div><span class="eyebrow">MULTI-LENS REVIEW</span><h2>多视角审议</h2></div><small>固定规则，不是AI意见</small></div>
+          <div class="lens-grid" id="lens-grid"></div>
+        </section>
+
         <section class="score-hero laser-frame">
           <div class="score-ring" id="overall-ring"><div><strong id="overall-score">--</strong><span>/ 100</span></div></div>
           <div class="score-verdict">
-            <span class="eyebrow">规则综合评分</span><h2 id="overall-label">等待数据</h2><p id="overall-summary">必要指标覆盖率达到70%后才输出综合分。</p>
+            <span class="eyebrow">辅助筛选分</span><h2 id="overall-label">等待数据</h2><p id="overall-summary">分数用于快速筛选，不能代替利润桥、现金桥、估值和反证。</p>
             <div class="score-pills"><span id="score-template">行业模板 --</span><span id="score-completeness">完整度 --</span></div>
           </div>
         </section>
@@ -81,14 +108,63 @@
           <div class="section-head"><div><span class="eyebrow">RULE SIGNALS</span><h2>风险信号</h2></div></div>
           <div class="signal-list" id="overview-signals"></div>
         </section>
+
+        <section class="section-block">
+          <div class="section-head"><div><span class="eyebrow">SIX CYCLES</span><h2>六周期位置</h2></div><small>缺少产品数据时不强判</small></div>
+          <div class="cycle-grid" id="cycle-grid"></div>
+        </section>
+
+        <section class="section-block">
+          <div class="section-head"><div><span class="eyebrow">FALSIFICATION</span><h2>投资逻辑证伪</h2></div><small>先写为什么可能错</small></div>
+          <div class="falsification-list" id="falsification-list"></div>
+        </section>
       </section>
 
       <section class="view" id="view-fundamental" data-view="fundamental" aria-labelledby="tab-fundamental" hidden>
-        <section class="section-block intro-block"><span class="eyebrow">FUNDAMENTALS</span><h2>真实财务趋势</h2><p id="fundamental-source">以公司披露报告期为准，不使用模拟预测。</p></section>
+        <section class="section-block intro-block"><span class="eyebrow">FUNDAMENTALS</span><h2>三张表穿透分析</h2><p id="fundamental-source">以公司披露报告期为准，不使用模拟预测。</p></section>
         <section class="metric-row" id="fundamental-metrics"></section>
+
+        <section class="section-block deep-panel">
+          <div class="section-head"><div><span class="eyebrow">PROFIT BRIDGE</span><h2>利润为什么变化</h2></div><small id="profit-bridge-period">--</small></div>
+          <p class="panel-verdict" id="profit-bridge-verdict">等待同口径数据</p>
+          <div class="bridge-list" id="profit-bridge-list"></div>
+        </section>
+
+        <section class="section-block deep-panel">
+          <div class="section-head"><div><span class="eyebrow">EARNINGS QUALITY</span><h2>利润与行业质量检查</h2></div><small>普通公司与金融机构分模板</small></div>
+          <p class="panel-verdict" id="quality-verdict"></p>
+          <div class="quality-grid" id="quality-grid"></div>
+        </section>
+
         <section class="chart-card"><div class="chart-head"><div><span>规模与利润</span><strong>营收 / 归母利润</strong></div><small>亿元</small></div><div class="chart-wrap" id="profit-chart"></div><div class="chart-legend"><span class="legend-gold">营收</span><span class="legend-magenta">归母利润</span></div></section>
         <section class="chart-card"><div class="chart-head"><div><span>现金兑现</span><strong>经营现金流 / 归母利润</strong></div><small>亿元</small></div><div class="chart-wrap" id="cash-chart"></div><div class="chart-legend"><span class="legend-cyan">经营现金流</span><span class="legend-magenta">归母利润</span></div></section>
         <section class="chart-card"><div class="chart-head"><div><span>经营结构</span><strong>毛利率 / ROE / 负债率</strong></div><small>%</small></div><div class="chart-wrap" id="ratio-chart"></div><div class="chart-legend"><span class="legend-red">毛利率</span><span class="legend-gold">ROE</span><span class="legend-green">负债率</span></div></section>
+
+        <section class="section-block deep-panel">
+          <div class="section-head"><div><span class="eyebrow">WHERE MONEY WENT</span><h2>钱去了哪里</h2></div><small id="cash-use-period">--</small></div>
+          <p class="panel-verdict" id="cash-use-verdict"></p>
+          <div class="cash-use-grid" id="cash-use-grid"></div>
+          <p class="evidence-note" id="cash-use-limitation"></p>
+        </section>
+
+        <section class="section-block deep-panel">
+          <div class="section-head"><div><span class="eyebrow">ASSET QUALITY</span><h2>资产质量与现金阶梯</h2></div><small id="asset-period">--</small></div>
+          <p class="panel-verdict" id="asset-verdict"></p>
+          <div class="quality-grid" id="asset-quality-grid"></div>
+          <p class="evidence-note" id="asset-limitation"></p>
+        </section>
+
+        <section class="section-block deep-panel">
+          <div class="section-head"><div><span class="eyebrow">OPERATING REALITY</span><h2>财务数据到经营现实</h2></div></div>
+          <div class="reality-list" id="business-reality-list"></div>
+        </section>
+
+        <section class="section-block deep-panel">
+          <div class="section-head"><div><span class="eyebrow">VALUATION STRESS</span><h2>历史盈利压力测试</h2></div><small>不是预测或目标价</small></div>
+          <div class="scenario-grid" id="scenario-grid"></div>
+          <p class="evidence-note" id="scenario-note"></p>
+        </section>
+
         <section class="section-block"><div class="section-head"><div><span class="eyebrow">REPORT PERIODS</span><h2>原始报告期</h2></div></div><div class="period-table-wrap"><table class="period-table"><thead><tr><th>报告期</th><th>类型</th><th>营收</th><th>归母</th><th>ROE</th></tr></thead><tbody id="period-table-body"></tbody></table></div></section>
       </section>
 
@@ -109,6 +185,9 @@
         <div class="info-filters" id="info-filters"><button class="active" type="button" data-info="全部">全部</button><button type="button" data-info="公告">公告</button><button type="button" data-info="新闻">新闻</button><button type="button" data-info="研报">研报</button></div>
         <section class="section-block"><div class="section-head"><div><span class="eyebrow">LATEST</span><h2>最新条目</h2></div><small id="information-source">--</small></div><div class="news-list" id="information-list"></div></section>
         <section class="section-block"><div class="section-head"><div><span class="eyebrow">RULE ALERTS</span><h2>规则风险提示</h2></div></div><div class="risk-list" id="risk-list"></div></section>
+        <section class="section-block"><div class="section-head"><div><span class="eyebrow">WHAT TO TRACK</span><h2>下一报告期跟踪</h2></div><small>可量化验证</small></div><ol class="tracking-list" id="tracking-list"></ol></section>
+        <section class="section-block"><div class="section-head"><div><span class="eyebrow">EVIDENCE GAPS</span><h2>证据缺口与取得路径</h2></div><small>不使用默认值填补</small></div><div class="gap-list" id="evidence-gap-list"></div></section>
+        <section class="section-block"><div class="section-head"><div><span class="eyebrow">COMPLETENESS</span><h2>完整性检查表</h2></div><small>研究库同口径</small></div><div class="checklist" id="analysis-checklist"></div></section>
       </section>
 
       <footer class="disclaimer"><strong>重要声明</strong><p>本工具展示公开市场与披露数据，并按固定规则计算研究指标。数据可能延迟或缺失，不构成任何确定性买卖建议。重要决策前请核对交易所公告和公司原始财报。</p></footer>
@@ -127,6 +206,7 @@
     <div class="dialog-status"><span class="status-dot" id="dialog-status-dot"></span><strong id="dialog-status-title">等待数据</strong></div>
     <dl id="status-details"></dl>
     <p>自选股和研究缓存仅保存在当前浏览器的独立数据库中。</p>
+    <button class="secondary-button full-width" id="export-research" type="button">导出当前研究快照 JSON</button>
   </dialog>
 
   <div class="loading-layer" id="loading-layer" hidden><div class="loading-card"><span class="spinner"></span><strong id="loading-title">正在读取真实数据</strong><small id="loading-detail">行情、财务、公告可能需要几秒钟</small></div></div>
