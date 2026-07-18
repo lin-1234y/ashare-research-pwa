@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+  <meta name="theme-color" content="#080806">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="A股研究">
+  <meta name="description" content="真实数据驱动、可离线保存的个人A股研究PWA">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icons/icon-180.png">
+  <link rel="icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+  <title>A股研究</title>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="brand-mark" aria-hidden="true">研</div>
+      <div class="brand-copy"><span>A-SHARE RESEARCH</span><strong>A股研究</strong></div>
+      <button class="icon-button" id="open-status" type="button" aria-label="查看数据状态"><span class="status-dot" id="header-status-dot"></span></button>
+    </header>
+
+    <main class="app-main">
+      <section class="search-panel" aria-label="股票搜索">
+        <form id="search-form" class="search-form" autocomplete="off">
+          <label for="stock-search">搜索A股</label>
+          <div class="search-row">
+            <input id="stock-search" type="search" inputmode="search" placeholder="输入代码或名称，例如 000792" aria-describedby="search-hint">
+            <button class="primary-button" type="submit">研究</button>
+          </div>
+          <small id="search-hint">按名称或六位代码查询，研究结果仅保存在当前设备</small>
+        </form>
+        <div class="search-results" id="search-results" hidden></div>
+        <div class="quick-lists">
+          <div><span>自选</span><div class="chip-list" id="watchlist-chips"><small>暂无自选股</small></div></div>
+          <div><span>最近</span><div class="chip-list" id="recent-chips"><small>暂无研究记录</small></div></div>
+        </div>
+      </section>
+
+      <section class="stock-banner laser-frame" aria-labelledby="stock-name">
+        <div class="stock-copy">
+          <span class="eyebrow" id="stock-industry">正在读取真实数据</span>
+          <h1 id="stock-name">-- <small id="stock-code">--</small></h1>
+          <p id="stock-meta">行情、财务和公告均显示来源与更新时间</p>
+        </div>
+        <div class="quote-block">
+          <span>最新价</span><strong id="latest-price">--</strong><em id="latest-change">--</em>
+          <button class="watch-button" id="watch-toggle" type="button" aria-pressed="false">＋ 自选</button>
+        </div>
+      </section>
+
+      <div class="data-banner" id="data-banner" role="status">
+        <strong id="data-state-label">LIVE</strong>
+        <span id="data-state-text">准备读取真实市场与披露数据</span>
+        <button id="refresh-data" type="button">刷新</button>
+      </div>
+
+      <section class="view active" id="view-overview" data-view="overview" aria-labelledby="tab-overview">
+        <section class="score-hero laser-frame">
+          <div class="score-ring" id="overall-ring"><div><strong id="overall-score">--</strong><span>/ 100</span></div></div>
+          <div class="score-verdict">
+            <span class="eyebrow">规则综合评分</span><h2 id="overall-label">等待数据</h2><p id="overall-summary">必要指标覆盖率达到70%后才输出综合分。</p>
+            <div class="score-pills"><span id="score-template">行业模板 --</span><span id="score-completeness">完整度 --</span></div>
+          </div>
+        </section>
+
+        <section class="section-block">
+          <div class="section-head"><div><span class="eyebrow">SCORE BREAKDOWN</span><h2>五维评分</h2></div><small>点击查看真实输入与阈值</small></div>
+          <div class="score-grid" id="score-grid"><div class="skeleton tall"></div></div>
+        </section>
+
+        <section class="section-block">
+          <div class="section-head"><div><span class="eyebrow">MARKET SNAPSHOT</span><h2>市场快照</h2></div></div>
+          <div class="snapshot-grid" id="snapshot-grid"></div>
+        </section>
+
+        <section class="section-block">
+          <div class="section-head"><div><span class="eyebrow">RULE SIGNALS</span><h2>风险信号</h2></div></div>
+          <div class="signal-list" id="overview-signals"></div>
+        </section>
+      </section>
+
+      <section class="view" id="view-fundamental" data-view="fundamental" aria-labelledby="tab-fundamental" hidden>
+        <section class="section-block intro-block"><span class="eyebrow">FUNDAMENTALS</span><h2>真实财务趋势</h2><p id="fundamental-source">以公司披露报告期为准，不使用模拟预测。</p></section>
+        <section class="metric-row" id="fundamental-metrics"></section>
+        <section class="chart-card"><div class="chart-head"><div><span>规模与利润</span><strong>营收 / 归母利润</strong></div><small>亿元</small></div><div class="chart-wrap" id="profit-chart"></div><div class="chart-legend"><span class="legend-gold">营收</span><span class="legend-magenta">归母利润</span></div></section>
+        <section class="chart-card"><div class="chart-head"><div><span>现金兑现</span><strong>经营现金流 / 归母利润</strong></div><small>亿元</small></div><div class="chart-wrap" id="cash-chart"></div><div class="chart-legend"><span class="legend-cyan">经营现金流</span><span class="legend-magenta">归母利润</span></div></section>
+        <section class="chart-card"><div class="chart-head"><div><span>经营结构</span><strong>毛利率 / ROE / 负债率</strong></div><small>%</small></div><div class="chart-wrap" id="ratio-chart"></div><div class="chart-legend"><span class="legend-red">毛利率</span><span class="legend-gold">ROE</span><span class="legend-green">负债率</span></div></section>
+        <section class="section-block"><div class="section-head"><div><span class="eyebrow">REPORT PERIODS</span><h2>原始报告期</h2></div></div><div class="period-table-wrap"><table class="period-table"><thead><tr><th>报告期</th><th>类型</th><th>营收</th><th>归母</th><th>ROE</th></tr></thead><tbody id="period-table-body"></tbody></table></div></section>
+      </section>
+
+      <section class="view" id="view-technical" data-view="technical" aria-labelledby="tab-technical" hidden>
+        <section class="section-block intro-block"><span class="eyebrow">TECHNICALS</span><h2>前复权日线研究</h2><p>技术指标由浏览器基于真实日K计算，不代表未来走势。</p></section>
+        <section class="technical-strip" id="technical-metrics"></section>
+        <section class="chart-card technical-card">
+          <div class="chart-head"><div><span id="technical-focus-date">--</span><strong id="technical-focus-value">移动图表查看数据</strong></div><div class="range-control"><button type="button" data-range="60">60</button><button class="active" type="button" data-range="120">120</button><button type="button" data-range="250">250</button></div></div>
+          <div class="chart-wrap price-chart" id="price-chart"></div><div class="chart-legend"><span class="legend-white">收盘</span><span class="legend-gold">MA20</span><span class="legend-cyan">MA60</span></div>
+        </section>
+        <section class="chart-card"><div class="chart-head"><div><span>动量</span><strong>MACD</strong></div><small>DIF / DEA / 柱</small></div><div class="chart-wrap macd-chart" id="macd-chart"></div></section>
+        <section class="chart-card"><div class="chart-head"><div><span>强弱</span><strong>RSI14</strong></div><small>30 / 70</small></div><div class="chart-wrap rsi-chart" id="rsi-chart"></div></section>
+        <section class="section-block"><div class="section-head"><div><span class="eyebrow">LEVELS</span><h2>支撑与压力</h2></div></div><div class="level-grid" id="level-grid"></div></section>
+      </section>
+
+      <section class="view" id="view-information" data-view="information" aria-labelledby="tab-information" hidden>
+        <section class="section-block intro-block"><span class="eyebrow">DISCLOSURE & INFORMATION</span><h2>资讯与披露</h2><p>公告事实与媒体、机构观点分开显示，只保存标题和原文链接。</p></section>
+        <div class="info-filters" id="info-filters"><button class="active" type="button" data-info="全部">全部</button><button type="button" data-info="公告">公告</button><button type="button" data-info="新闻">新闻</button><button type="button" data-info="研报">研报</button></div>
+        <section class="section-block"><div class="section-head"><div><span class="eyebrow">LATEST</span><h2>最新条目</h2></div><small id="information-source">--</small></div><div class="news-list" id="information-list"></div></section>
+        <section class="section-block"><div class="section-head"><div><span class="eyebrow">RULE ALERTS</span><h2>规则风险提示</h2></div></div><div class="risk-list" id="risk-list"></div></section>
+      </section>
+
+      <footer class="disclaimer"><strong>重要声明</strong><p>本工具展示公开市场与披露数据，并按固定规则计算研究指标。数据可能延迟或缺失，不构成任何确定性买卖建议。重要决策前请核对交易所公告和公司原始财报。</p></footer>
+    </main>
+
+    <nav class="bottom-nav" aria-label="研究主导航">
+      <button id="tab-overview" class="active" type="button" data-target="overview" aria-current="page"><span>◈</span><strong>总览</strong></button>
+      <button id="tab-fundamental" type="button" data-target="fundamental"><span>▥</span><strong>基本面</strong></button>
+      <button id="tab-technical" type="button" data-target="technical"><span>⌁</span><strong>技术面</strong></button>
+      <button id="tab-information" type="button" data-target="information"><span>≡</span><strong>资讯</strong></button>
+    </nav>
+  </div>
+
+  <dialog class="status-dialog" id="status-dialog">
+    <div class="dialog-head"><div><span class="eyebrow">DATA STATUS</span><h2>数据与离线状态</h2></div><button class="icon-button" id="close-status" type="button">×</button></div>
+    <div class="dialog-status"><span class="status-dot" id="dialog-status-dot"></span><strong id="dialog-status-title">等待数据</strong></div>
+    <dl id="status-details"></dl>
+    <p>自选股和研究缓存仅保存在当前浏览器的独立数据库中。</p>
+  </dialog>
+
+  <div class="loading-layer" id="loading-layer" hidden><div class="loading-card"><span class="spinner"></span><strong id="loading-title">正在读取真实数据</strong><small id="loading-detail">行情、财务、公告可能需要几秒钟</small></div></div>
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="./stock-api.iife.min.js"></script>
+  <script src="./data.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

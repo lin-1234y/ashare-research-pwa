@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="35%" r="75%">
+      <stop offset="0" stop-color="#272112"/>
+      <stop offset="0.55" stop-color="#0d0d0a"/>
+      <stop offset="1" stop-color="#030303"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff2ae"/>
+      <stop offset="0.42" stop-color="#f4cd69"/>
+      <stop offset="0.75" stop-color="#a96c0c"/>
+      <stop offset="1" stop-color="#ffe78a"/>
+    </linearGradient>
+    <filter id="glow"><feGaussianBlur stdDeviation="7" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="26" y="26" width="460" height="460" rx="91" fill="none" stroke="#8d651d" stroke-width="6"/>
+  <rect x="38" y="38" width="436" height="436" rx="82" fill="none" stroke="#f4cd69" stroke-opacity=".34" stroke-width="2"/>
+  <text x="256" y="327" text-anchor="middle" fill="url(#gold)" font-family="Microsoft YaHei UI, PingFang SC, sans-serif" font-size="272" font-weight="900" filter="url(#glow)">研</text>
+  <path d="M100 390 L166 358 L220 379 L286 322 L338 348 L412 286" fill="none" stroke="#ff4fa3" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M376 286 H412 V322" fill="none" stroke="#ff4fa3" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="100" cy="390" r="8" fill="#39d6d0"/>
+</svg>
