@@ -11,7 +11,7 @@ resources.forEach((resource) => assert.ok(fs.existsSync(resource), `missing reso
 JSON.parse(fs.readFileSync("manifest.webmanifest", "utf8"));
 
 const serviceWorker = fs.readFileSync("service-worker.js", "utf8");
-assert.match(serviceWorker, /ashare-research-[\s\S]*app-v10/);
+assert.match(serviceWorker, /ashare-research-[\s\S]*app-v11/);
 assert.match(serviceWorker, /\.\/filings\.js/);
 assert.match(serviceWorker, /\.\/vendor\/pdfjs\/pdf\.min\.mjs/);
 assert.match(serviceWorker, /\.\/vendor\/pdfjs\/pdf\.worker\.min\.mjs/);

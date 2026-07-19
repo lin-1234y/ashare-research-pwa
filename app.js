@@ -8,10 +8,16 @@
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
   const COLORS = { grid: "#2d291d", muted: "#8e8879", gold: "#f4cd69", magenta: "#ff4fa3", cyan: "#39d6d0", red: "#ff4967", green: "#34d399", white: "#f6f1df", base: "#080806" };
   const FONT_SCALE_KEY = "ashareResearchPwa.fontScale";
+  const TECHNICAL_RANGES = {
+    "1y": { years: 1, interval: "day", label: "1年·日K" },
+    "3y": { years: 3, interval: "week", label: "3年·周K" },
+    "5y": { years: 5, interval: "month", label: "5年·月K" },
+    "10y": { years: 10, interval: "month", label: "10年·月K" }
+  };
   const state = {
     symbol: Core.normalizeSymbol(new URLSearchParams(location.search).get("symbol")) || "000792.SZ",
     research: null,
-    technicalRange: 120,
+    technicalRange: "10y",
     infoFilter: "全部",
     evidenceFilter: "all",
     filingState: null,
@@ -197,23 +203,43 @@
   }
 
   function renderPriceChart(rows) {
-    const width = 360, height = 270;
-    const plot = chartScaffold(width, height, { left: chartLeftMargin(), right: 10, top: 12, bottom: chartLabelSize() + 21 });
-    const values = rows.flatMap((row) => [row.close, row.ma20, row.ma60]).filter((value) => value != null);
+    const width = 360, height = 365;
+    const plot = chartScaffold(width, height, { left: chartLeftMargin(), right: 10, top: 12, bottom: 98 });
+    const volumePlot = { left: plot.left, right: plot.right, top: 286, bottom: 334, width: plot.width, height: 48 };
+    const values = rows.flatMap((row) => [row.high, row.low, row.ma20, row.ma60]).filter((value) => value != null && Number.isFinite(Number(value)));
     if (!values.length) return;
-    const min = Math.min(...values) * .985, max = Math.max(...values) * 1.015;
-    const x = (index) => plot.left + plot.width * index / Math.max(1, rows.length - 1);
+    const rawMin = Math.min(...values), rawMax = Math.max(...values), padding = Math.max((rawMax - rawMin) * .04, rawMax * .01);
+    const min = rawMin - padding, max = rawMax + padding;
+    const slot = plot.width / Math.max(1, rows.length);
+    const x = (index) => plot.left + slot * (index + .5);
     const y = (value) => plot.bottom - (value - min) / (max - min || 1) * plot.height;
+    const maxVolume = Math.max(1, ...rows.map((row) => Number(row.volume) || 0));
+    const volumeY = (value) => volumePlot.bottom - (Number(value) || 0) / maxVolume * volumePlot.height;
+    const candleWidth = Math.max(1.15, Math.min(7, slot * .64));
+    const candles = rows.map((row, index) => {
+      const open = Number(row.open ?? row.close), close = Number(row.close), high = Number(row.high ?? row.close), low = Number(row.low ?? row.close);
+      const color = close > open ? COLORS.red : close < open ? COLORS.green : COLORS.gold;
+      const bodyTop = Math.min(y(open), y(close)), bodyHeight = Math.max(1.25, Math.abs(y(open) - y(close)));
+      const volumeTop = volumeY(row.volume);
+      return `<g class="k-candle ${close > open ? "rise" : close < open ? "fall" : "flat"}" data-index="${index}"><line x1="${x(index)}" y1="${y(high)}" x2="${x(index)}" y2="${y(low)}" stroke="${color}" stroke-width="1" vector-effect="non-scaling-stroke"/><rect x="${x(index)-candleWidth/2}" y="${bodyTop}" width="${candleWidth}" height="${bodyHeight}" fill="${color}"/><rect class="volume-bar" x="${x(index)-Math.max(1,candleWidth*.42)}" y="${volumeTop}" width="${Math.max(1,candleWidth*.84)}" height="${Math.max(1,volumePlot.bottom-volumeTop)}" fill="${color}" fill-opacity=".5"/></g>`;
+    }).join("");
+    const tickIndexes = [...new Set([0, .25, .5, .75, 1].map((ratio) => Math.round((rows.length - 1) * ratio)))];
+    const dateTicks = tickIndexes.map((index) => {
+      const row = rows[index], label = rows.length > 200 ? row.date.slice(0, 7) : row.date.slice(2, 7);
+      return `<text x="${x(index)}" y="${height-8}" fill="${COLORS.muted}" font-size="${chartLabelSize()}" text-anchor="${index === 0 ? "start" : index === rows.length-1 ? "end" : "middle"}">${label}</text>`;
+    }).join("");
     const target = $("#price-chart");
-    target.innerHTML = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">${gridMarkup(plot,min,max,(value)=>price(value))}<path d="${linePath(rows.map((row)=>row.close),x,y)}" fill="none" stroke="${COLORS.white}" stroke-width="2" vector-effect="non-scaling-stroke"/><path d="${linePath(rows.map((row)=>row.ma20),x,y)}" fill="none" stroke="${COLORS.gold}" stroke-width="1.7" vector-effect="non-scaling-stroke"/><path d="${linePath(rows.map((row)=>row.ma60),x,y)}" fill="none" stroke="${COLORS.cyan}" stroke-width="1.5" vector-effect="non-scaling-stroke"/><g id="price-cursor" opacity="0"><line y1="${plot.top}" y2="${plot.bottom}" stroke="${COLORS.magenta}" stroke-dasharray="3 3"/><circle r="4" fill="${COLORS.magenta}" stroke="#fff" stroke-width="1.2"/></g><text x="${plot.left}" y="${height-8}" fill="${COLORS.muted}" font-size="${chartLabelSize()}">${rows[0].date.slice(5)}</text><text x="${plot.right}" y="${height-8}" fill="${COLORS.muted}" font-size="${chartLabelSize()}" text-anchor="end">${rows.at(-1).date.slice(5)}</text><rect x="${plot.left}" y="${plot.top}" width="${plot.width}" height="${plot.height}" fill="transparent" id="price-hit"/></svg>`;
+    target.innerHTML = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="K线、成交量与移动平均线">${gridMarkup(plot,min,max,(value)=>price(value))}<line x1="${volumePlot.left}" y1="${volumePlot.top}" x2="${volumePlot.right}" y2="${volumePlot.top}" stroke="${COLORS.grid}"/><text x="${plot.left}" y="${volumePlot.top-6}" fill="${COLORS.muted}" font-size="${chartLabelSize()}">成交量</text>${candles}<path d="${linePath(rows.map((row)=>row.ma20),x,y)}" fill="none" stroke="${COLORS.gold}" stroke-width="1.6" vector-effect="non-scaling-stroke"/><path d="${linePath(rows.map((row)=>row.ma60),x,y)}" fill="none" stroke="${COLORS.cyan}" stroke-width="1.5" vector-effect="non-scaling-stroke"/><g id="price-cursor" opacity="0"><line class="cursor-v" y1="${plot.top}" y2="${volumePlot.bottom}" stroke="${COLORS.magenta}" stroke-dasharray="3 3"/><line class="cursor-h" x1="${plot.left}" x2="${plot.right}" stroke="${COLORS.magenta}" stroke-dasharray="3 3"/><circle r="3.5" fill="${COLORS.magenta}" stroke="#fff" stroke-width="1"/></g>${dateTicks}<rect x="${plot.left}" y="${plot.top}" width="${plot.width}" height="${volumePlot.bottom-plot.top}" fill="transparent" id="price-hit"/></svg>`;
     const svg = $("svg", target), hit = $("#price-hit", target), cursor = $("#price-cursor", target);
     const showAt = (clientX) => {
       const rect = svg.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (((clientX - rect.left) / rect.width * width) - plot.left) / plot.width));
       const index = Math.round(ratio * (rows.length - 1)), row = rows[index], pointX = x(index), pointY = y(row.close);
-      $("line", cursor).setAttribute("x1", pointX); $("line", cursor).setAttribute("x2", pointX); $("circle", cursor).setAttribute("cx", pointX); $("circle", cursor).setAttribute("cy", pointY); cursor.setAttribute("opacity", "1");
-      $("#technical-focus-date").textContent = row.date;
-      $("#technical-focus-value").textContent = `收盘 ${price(row.close)} · MA20 ${price(row.ma20)}`;
+      $(".cursor-v", cursor).setAttribute("x1", pointX); $(".cursor-v", cursor).setAttribute("x2", pointX); $(".cursor-h", cursor).setAttribute("y1", pointY); $(".cursor-h", cursor).setAttribute("y2", pointY); $("circle", cursor).setAttribute("cx", pointX); $("circle", cursor).setAttribute("cy", pointY); cursor.setAttribute("opacity", "1");
+      const period = row.dateStart && row.dateStart !== row.dateEnd ? `${row.dateStart} 至 ${row.dateEnd.slice(5)}` : row.date;
+      const change = Number(row.open) ? (Number(row.close) / Number(row.open) - 1) * 100 : null;
+      $("#technical-focus-date").textContent = period;
+      $("#technical-focus-value").textContent = `开 ${price(row.open)} · 高 ${price(row.high)} · 低 ${price(row.low)} · 收 ${price(row.close)}${change == null ? "" : ` · ${change >= 0 ? "+" : ""}${change.toFixed(1)}%`} · 量 ${money(row.volume)}`;
     };
     hit.addEventListener("pointermove", (event) => showAt(event.clientX));
     hit.addEventListener("pointerdown", (event) => showAt(event.clientX));
@@ -554,11 +580,18 @@
     if (!tech?.bars?.length) return;
     const adjusted = research.bars?.adjustment !== "raw";
     $("#view-technical .intro-block h2").textContent = adjusted ? "前复权日线研究" : "日线研究（原始口径）";
-    $("#view-technical .intro-block p").textContent = adjusted ? "技术指标由浏览器基于真实前复权日K计算，不代表未来走势。" : "当前数据源未提供前复权，以下指标按原始日线计算并明确标记，不代表未来走势。";
-    const latest = tech.latest, rows = tech.bars.slice(-state.technicalRange);
+    $("#view-technical .intro-block p").textContent = adjusted ? "读取约十年真实前复权日K；1年显示日K、3年显示周K、5年与10年显示月K，均由日线聚合。MA、MACD和RSI仍按日线计算。" : "当前数据源未提供前复权，以下K线按原始日线及其周/月聚合显示并明确标记，不代表未来走势。";
+    const latest = tech.latest, range = TECHNICAL_RANGES[state.technicalRange] || TECHNICAL_RANGES["10y"];
+    const cutoff = new Date(`${latest.date}T00:00:00Z`); cutoff.setUTCFullYear(cutoff.getUTCFullYear() - range.years);
+    const cutoffDate = cutoff.toISOString().slice(0, 10);
+    const selectedRows = tech.bars.filter((row) => row.date >= cutoffDate);
+    const dailyRows = selectedRows.length ? selectedRows : tech.bars, rows = Core.aggregateBars(dailyRows, range.interval);
+    const limitedHistory = tech.bars[0]?.date > cutoffDate;
     $("#technical-focus-date").textContent = latest.date;
-    $("#technical-focus-value").textContent = `收盘 ${price(latest.close)} · MA20 ${price(latest.ma20)}`;
-    const metrics=[["MA5",price(latest.ma5),latest.close>=latest.ma5?"价格在上":"价格在下"],["MA20",price(latest.ma20),latest.close>=latest.ma20?"价格在上":"价格在下"],["MA60",price(latest.ma60),latest.close>=latest.ma60?"价格在上":"价格在下"],["MACD",n(latest.histogram,3),latest.histogram>=0?"红柱":"绿柱"],["RSI14",n(latest.rsi,1),latest.rsi>70?"偏热":latest.rsi<30?"偏弱":"中性"],["波动率",pct(tech.volatility),"年化估算"]];
+    $("#technical-focus-value").textContent = `开 ${price(latest.open)} · 高 ${price(latest.high)} · 低 ${price(latest.low)} · 收 ${price(latest.close)} · 量 ${money(latest.volume)}`;
+    $("#technical-period-note").textContent = `${range.label} · ${dailyRows[0]?.date || "--"} 至 ${dailyRows.at(-1)?.date || "--"} · ${dailyRows.length}个交易日${limitedHistory ? " · 上市历史不足所选区间，已展示全部可用数据" : ""}${range.interval === "day" ? "" : " · 指标按日线计算、期末取样"}`;
+    const maPosition = (value) => value == null ? "样本不足" : latest.close >= value ? "价格在上" : "价格在下";
+    const metrics=[["MA5",price(latest.ma5),maPosition(latest.ma5)],["MA20",price(latest.ma20),maPosition(latest.ma20)],["MA60",price(latest.ma60),maPosition(latest.ma60)],["MACD",n(latest.histogram,3),latest.histogram==null?"样本不足":latest.histogram>=0?"红柱":"绿柱"],["RSI14",n(latest.rsi,1),latest.rsi==null?"样本不足":latest.rsi>70?"偏热":latest.rsi<30?"偏弱":"中性"],["波动率",pct(tech.volatility),tech.volatility==null?"样本不足":"年化估算"]];
     $("#technical-metrics").innerHTML=metrics.map(([label,value,note])=>`<article class="metric-tile"><span>${label}</span><strong>${value}</strong><small>${note}</small></article>`).join("");
     renderPriceChart(rows); renderMacdChart(rows); renderRsiChart(rows);
     $("#level-grid").innerHTML=`<article class="level-card support"><span>20日规则支撑</span><strong>${price(tech.support)}</strong></article><article class="level-card resistance"><span>20日规则压力</span><strong>${price(tech.resistance)}</strong></article>`;
@@ -650,7 +683,7 @@
       if(state.research){renderFundamentals(state.research);renderTechnicals(state.research);}
       showToast(scale === "large" ? "已切换为大字" : "已切换为舒适字体");
     });
-    $$(".range-control button").forEach((button)=>button.addEventListener("click",()=>{state.technicalRange=Number(button.dataset.range);$$(".range-control button").forEach((item)=>item.classList.toggle("active",item===button));if(state.research)renderTechnicals(state.research);}));
+    $$(".range-control button").forEach((button)=>button.addEventListener("click",()=>{state.technicalRange=button.dataset.range;$$(".range-control button").forEach((item)=>item.classList.toggle("active",item===button));if(state.research)renderTechnicals(state.research);}));
     $$("#info-filters button").forEach((button)=>button.addEventListener("click",()=>{state.infoFilter=button.dataset.info;$$("#info-filters button").forEach((item)=>item.classList.toggle("active",item===button));if(state.research)renderInformation(state.research);}));
     $("#start-deep-read").addEventListener("click",()=>runDeepRead());
     $("#filing-upload-input").addEventListener("change",(event)=>handleFilingUpload(event.target.files?.[0]));

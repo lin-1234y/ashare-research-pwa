@@ -81,6 +81,20 @@ test("calculates technical indicators without changing input length", () => {
   assert.ok(Number.isFinite(enriched.at(-1).histogram));
 });
 
+test("aggregates daily bars into auditable monthly candles", () => {
+  const rows = [
+    { date: "2025-01-02", open: 10, high: 12, low: 9, close: 11, volume: 100, ma20: 10.5 },
+    { date: "2025-01-31", open: 11, high: 13, low: 10, close: 12, volume: 150, ma20: 11.5 },
+    { date: "2025-02-03", open: 12, high: 12.5, low: 8, close: 9, volume: 200, ma20: 11 }
+  ];
+  const monthly = ResearchCore.aggregateBars(rows, "month");
+  assert.equal(monthly.length, 2);
+  assert.deepEqual(
+    { start: monthly[0].dateStart, end: monthly[0].dateEnd, open: monthly[0].open, high: monthly[0].high, low: monthly[0].low, close: monthly[0].close, volume: monthly[0].volume, ma20: monthly[0].ma20 },
+    { start: "2025-01-02", end: "2025-01-31", open: 10, high: 13, low: 9, close: 12, volume: 250, ma20: 11.5 }
+  );
+});
+
 test("uses inverse risk value in the weighted overall score", () => {
   const scores = ResearchCore.buildScores(...Object.values(makeResearchInputs()));
   assert.ok(scores.completeness >= 70);

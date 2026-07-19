@@ -18,14 +18,14 @@ const { chromium } = loadPlaywright();
   });
 
   await page.goto("http://127.0.0.1:4173/?symbol=000792.SZ", { waitUntil: "domcontentloaded", timeout: 90000 });
-  await page.waitForFunction(() => document.querySelectorAll("#five-answer-grid .answer-card").length === 5, { timeout: 90000 });
+  await page.waitForFunction(() => document.querySelectorAll("#five-answer-grid .answer-card").length === 5, null, { timeout: 90000 });
   await page.locator("#tab-fundamental").click();
   assert.equal(await page.locator("#start-deep-read").isVisible(), true);
   assert.equal(await page.locator("#filing-upload-input").count(), 1);
 
   await page.locator("#start-deep-read").click();
-  await page.waitForFunction(() => /完整年报已深读/.test(document.querySelector("#filing-status-label")?.textContent || ""), { timeout: 300000 });
-  await page.waitForFunction(() => document.querySelectorAll("#filing-evidence-list .evidence-card").length >= 20, { timeout: 30000 });
+  await page.waitForFunction(() => /完整年报已深读/.test(document.querySelector("#filing-status-label")?.textContent || ""), null, { timeout: 300000 });
+  await page.waitForFunction(() => document.querySelectorAll("#filing-evidence-list .evidence-card").length >= 20, null, { timeout: 30000 });
 
   const live = await page.evaluate(async () => {
     const state = await ResearchData.getFilingState("000792.SZ");
@@ -83,7 +83,7 @@ const { chromium } = loadPlaywright();
   assert.ok(dialogLayout.excerptFont >= 18);
   assert.equal(dialogLayout.viewportOverflow, 0);
   await page.locator("#render-evidence-page").click();
-  await page.waitForFunction(() => document.querySelector("#filing-page-canvas")?.height > 0, { timeout: 90000 });
+  await page.waitForFunction(() => document.querySelector("#filing-page-canvas")?.height > 0, null, { timeout: 90000 });
   await page.locator("#evidence-edit-note").fill("浏览器测试：已对照原文页码");
   await page.locator("#confirm-evidence").click();
   await page.waitForFunction(() => document.querySelector("#evidence-dialog")?.open === false);
@@ -97,7 +97,7 @@ const { chromium } = loadPlaywright();
   await page.evaluate(() => navigator.serviceWorker?.ready);
   await context.setOffline(true);
   await page.reload({ waitUntil: "domcontentloaded", timeout: 30000 });
-  await page.waitForFunction(() => /完整年报已深读/.test(document.querySelector("#filing-status-label")?.textContent || ""), { timeout: 30000 });
+  await page.waitForFunction(() => /完整年报已深读/.test(document.querySelector("#filing-status-label")?.textContent || ""), null, { timeout: 30000 });
   const offline = await page.evaluate(() => ({
     version: document.querySelector("#filing-v2-meta")?.textContent,
     evidence: document.querySelectorAll("#filing-evidence-list .evidence-card").length,

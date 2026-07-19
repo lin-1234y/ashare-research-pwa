@@ -5,6 +5,7 @@
   const DB_NAME = "ashare-research-prod-v1";
   const DB_VERSION = 3;
   const STORES = ["stocks", "watchlist", "recent", "quotes", "bars", "fundamentals", "information", "scores", "analyses", "filings", "filingPages", "evidence", "meta"];
+  const MINIMUM_USABLE_BARS = 5;
   const memory = Object.fromEntries(STORES.map((name) => [name, new Map()]));
 
   const nowISO = () => new Date().toISOString();
@@ -411,9 +412,53 @@
     return quote;
   }
 
-  async function fetchBars(symbol, count = 520) {
+  async function fetchBars(symbol, count = 2600) {
     const normalized = normalizeSymbol(symbol);
     const errors = [];
+    const [normalizedCode, normalizedMarket] = normalized.split(".");
+    if (normalizedMarket === "BJ") {
+      try {
+        const url = `https://www.bse.cn/companyEchartsController/getKLine/list/${normalizedCode}.do?begin=0&end=-1&type=dayKline&xxfcbj=2`;
+        const payload = await fetchJSONP(url, "callback", 15000);
+        const parsed = (payload?.data || []).map((row) => {
+          const compactDate = String(row.jsrq || "");
+          return {
+            date: /^\d{8}$/.test(compactDate) ? `${compactDate.slice(0, 4)}-${compactDate.slice(4, 6)}-${compactDate.slice(6, 8)}` : dateOnly(compactDate),
+            open: finite(row.jrkp), close: finite(row.jrsp), high: finite(row.drzd), low: finite(row.drzx), volume: finite(row.cjl), source: "bse-official"
+          };
+        }).filter((row) => row.date && row.close != null).sort((a, b) => a.date.localeCompare(b.date)).slice(-count);
+        if (parsed.length >= MINIMUM_USABLE_BARS) {
+          return { symbol: normalized, bars: parsed, source: "北京证券交易所", adjustment: "raw", requestedCount: count, historyStart: parsed[0].date, reportDate: parsed.at(-1).date, fetchedAt: nowISO(), errors };
+        }
+        errors.push(`bse-official:仅${parsed.length}条K线`);
+      } catch (error) {
+        errors.push(`bse-official:${error.message || error}`);
+      }
+    }
+    if (count > 600) {
+      try {
+        const [code, market] = normalized.split("."), providerCode = `${market.toLowerCase()}${code}`;
+        const collected = new Map();
+        let endDate = "";
+        for (let segment = 0; segment < Math.ceil(count / 640); segment += 1) {
+          const payload = await fetchJSON(`https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${providerCode},day,,${endDate},640,qfq`, 15000);
+          const sourceRows = payload?.data?.[providerCode]?.qfqday || payload?.data?.[providerCode]?.day || [];
+          const batch = sourceRows.map((row) => ({
+            date: dateOnly(row[0]), open: finite(row[1]), close: finite(row[2]), high: finite(row[3]), low: finite(row[4]), volume: finite(row[5]), source: "tencent-segmented"
+          })).filter((row) => row.date && row.close != null);
+          batch.forEach((row) => collected.set(row.date, row));
+          if (!batch.length || batch.length < 640) break;
+          const previous = new Date(`${batch[0].date}T00:00:00Z`);
+          previous.setUTCDate(previous.getUTCDate() - 1);
+          endDate = previous.toISOString().slice(0, 10);
+        }
+        const parsed = [...collected.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(-count);
+        if (parsed.length >= MINIMUM_USABLE_BARS) return { symbol: normalized, bars: parsed, source: "腾讯", adjustment: "qfq", requestedCount: count, historyStart: parsed[0].date, reportDate: parsed.at(-1).date, fetchedAt: nowISO(), errors };
+        errors.push(`tencent-segmented:仅${parsed.length}条K线`);
+      } catch (error) {
+        errors.push(`tencent-segmented:${error.message || error}`);
+      }
+    }
     for (const provider of ["tencent", "eastmoney", "sina"]) {
       try {
         const rows = await root.StockApi?.stocks?.[provider]?.getKlines(stockApiSymbol(normalized), {
@@ -423,8 +468,8 @@
           date: dateOnly(row.date), open: finite(row.open), high: finite(row.high), low: finite(row.low),
           close: finite(row.close), volume: finite(row.volume), source: row.source || provider
         })).filter((row) => row.date && row.close != null).sort((a, b) => a.date.localeCompare(b.date));
-        if (bars.length < 60) throw new Error("K线不足60日");
-        return { symbol: normalized, bars, source: provider === "tencent" ? "腾讯" : provider === "eastmoney" ? "东方财富" : "新浪", adjustment: provider === "sina" ? "raw" : "qfq", reportDate: bars.at(-1).date, fetchedAt: nowISO(), errors };
+        if (bars.length < MINIMUM_USABLE_BARS) throw new Error(`仅${bars.length}条K线`);
+        return { symbol: normalized, bars, source: provider === "tencent" ? "腾讯" : provider === "eastmoney" ? "东方财富" : "新浪", adjustment: provider === "sina" ? "raw" : "qfq", requestedCount: count, historyStart: bars[0].date, reportDate: bars.at(-1).date, fetchedAt: nowISO(), errors };
       } catch (error) {
         errors.push(`${provider}:${error.message || error}`);
       }
@@ -438,8 +483,8 @@
       const parsed = sourceRows.map((row) => ({
         date: dateOnly(row[0]), open: finite(row[1]), close: finite(row[2]), high: finite(row[3]), low: finite(row[4]), volume: finite(row[5]), source: "tencent-direct"
       })).filter((row) => row.date && row.close != null);
-      if (parsed.length >= 60) return { symbol: normalized, bars: parsed, source: "腾讯", adjustment: "qfq", reportDate: parsed.at(-1).date, fetchedAt: nowISO(), errors };
-      errors.push("tencent-direct:K线不足60日");
+      if (parsed.length >= MINIMUM_USABLE_BARS) return { symbol: normalized, bars: parsed, source: "腾讯", adjustment: "qfq", requestedCount: count, historyStart: parsed[0].date, reportDate: parsed.at(-1).date, fetchedAt: nowISO(), errors };
+      errors.push(`tencent-direct:仅${parsed.length}条K线`);
     } catch (error) {
       errors.push(`tencent-direct:${error.message || error}`);
     }
@@ -450,8 +495,8 @@
         const [date, open, close, high, low, volume] = String(line).split(",");
         return { date, open: finite(open), close: finite(close), high: finite(high), low: finite(low), volume: finite(volume), source: "eastmoney-jsonp" };
       }).filter((row) => row.date && row.close != null);
-      if (parsed.length >= 60) return { symbol: normalized, bars: parsed, source: "东方财富", adjustment: "qfq", reportDate: parsed.at(-1).date, fetchedAt: nowISO(), errors };
-      errors.push("eastmoney-jsonp:K线不足60日");
+      if (parsed.length >= MINIMUM_USABLE_BARS) return { symbol: normalized, bars: parsed, source: "东方财富", adjustment: "qfq", requestedCount: count, historyStart: parsed[0].date, reportDate: parsed.at(-1).date, fetchedAt: nowISO(), errors };
+      errors.push(`eastmoney-jsonp:仅${parsed.length}条K线`);
     } catch (error) {
       errors.push(`eastmoney-jsonp:${error.message || error}`);
     }
@@ -463,8 +508,8 @@
       const parsed = (payload || []).map((row) => ({
         date: dateOnly(row.day), open: finite(row.open), close: finite(row.close), high: finite(row.high), low: finite(row.low), volume: finite(row.volume), source: "sina-raw"
       })).filter((row) => row.date && row.close != null);
-      if (parsed.length >= 60) return { symbol: normalized, bars: parsed, source: "新浪", adjustment: "raw", reportDate: parsed.at(-1).date, fetchedAt: nowISO(), errors };
-      errors.push("sina-jsonp:K线不足60日");
+      if (parsed.length >= MINIMUM_USABLE_BARS) return { symbol: normalized, bars: parsed, source: "新浪", adjustment: "raw", requestedCount: count, historyStart: parsed[0].date, reportDate: parsed.at(-1).date, fetchedAt: nowISO(), errors };
+      errors.push(`sina-jsonp:仅${parsed.length}条K线`);
     } catch (error) {
       errors.push(`sina-jsonp:${error.message || error}`);
     }
@@ -704,6 +749,41 @@
       dif: momentum.dif[index], dea: momentum.dea[index], histogram: momentum.histogram[index], rsi: rsiValues[index]
     }));
     return bars;
+  }
+
+  function aggregateBars(rows, interval = "day") {
+    if (interval === "day") return (rows || []).map((row) => ({ ...row, dateStart: row.date, dateEnd: row.date, interval: "day" }));
+    const groups = [];
+    const keyFor = (date) => {
+      if (interval === "month") return String(date).slice(0, 7);
+      const monday = new Date(`${date}T00:00:00Z`);
+      monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
+      return monday.toISOString().slice(0, 10);
+    };
+    for (const row of rows || []) {
+      const key = keyFor(row.date);
+      let group = groups.at(-1);
+      if (!group || group.key !== key) {
+        group = { key, rows: [] };
+        groups.push(group);
+      }
+      group.rows.push(row);
+    }
+    return groups.map((group) => {
+      const first = group.rows[0], last = group.rows.at(-1);
+      return {
+        ...last,
+        date: last.date,
+        dateStart: first.date,
+        dateEnd: last.date,
+        open: first.open,
+        high: Math.max(...group.rows.map((row) => row.high ?? row.close)),
+        low: Math.min(...group.rows.map((row) => row.low ?? row.close)),
+        close: last.close,
+        volume: group.rows.reduce((sum, row) => sum + (Number(row.volume) || 0), 0),
+        interval
+      };
+    });
   }
 
   function cagr(start, end, years) {
@@ -1324,6 +1404,7 @@
 
   function shouldRefresh(research) {
     if (!research?.quote?.fetchedAt) return true;
+    if (Number(research?.bars?.requestedCount || 0) < 2600) return true;
     const china = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Shanghai" }));
     const fetched = new Date(research.quote.fetchedAt);
     const today = china.toLocaleDateString("sv-SE");
@@ -1343,7 +1424,7 @@
   const listRecent = () => dbAll("recent").then((items) => items.sort((a, b) => b.lastViewed.localeCompare(a.lastViewed)).slice(0, 8));
   const isWatched = (symbol) => dbGet("watchlist", normalizeSymbol(symbol)).then(Boolean);
 
-  const ResearchCore = { normalizeSymbol, marketFromCode, companyType, movingAverage, ema, macd, rsi, enrichBars, cagr, maxDrawdown, annualizedVolatility, buildScores, buildProfitBridge, buildDeepAnalysis };
+  const ResearchCore = { normalizeSymbol, marketFromCode, companyType, movingAverage, ema, macd, rsi, enrichBars, aggregateBars, cagr, maxDrawdown, annualizedVolatility, buildScores, buildProfitBridge, buildDeepAnalysis };
   const ResearchData = {
     searchStocks, fetchQuote, fetchBars, fetchFundamentals, fetchInformation, refreshResearch, getCachedResearch, shouldRefresh,
     setWatchlist, listWatchlist, listRecent, isWatched, getFilingState, saveFilingBundle, saveFilingAnalysis,

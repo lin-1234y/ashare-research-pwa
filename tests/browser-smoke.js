@@ -21,7 +21,7 @@ const { chromium } = loadPlaywright();
   await page.waitForFunction(() => {
     const level = document.querySelector("#analysis-level")?.textContent || "";
     return level && !level.includes("等待") && document.querySelectorAll("#five-answer-grid .answer-card").length === 5;
-  }, { timeout: 90000 });
+  }, null, { timeout: 90000 });
 
   const comfortable = await page.evaluate(() => {
     const size = (selector) => Number.parseFloat(getComputedStyle(document.querySelector(selector)).fontSize);
@@ -47,7 +47,7 @@ const { chromium } = loadPlaywright();
   assert.ok(comfortable.navHeight >= 44);
 
   await page.locator("#tab-fundamental").click();
-  await page.waitForFunction(() => document.querySelectorAll("#quality-grid .quality-item").length >= 6, { timeout: 20000 });
+  await page.waitForFunction(() => document.querySelectorAll("#quality-grid .quality-item").length >= 6, null, { timeout: 20000 });
 
   const sizes = [];
   for (const viewport of [{ width: 390, height: 844 }, { width: 430, height: 932 }, { width: 1280, height: 900 }]) {
@@ -97,11 +97,39 @@ const { chromium } = loadPlaywright();
   const technical = await page.evaluate(() => ({
     chartLabel: Number.parseFloat(document.querySelector("#price-chart svg text").getAttribute("font-size")),
     metrics: document.querySelectorAll("#technical-metrics .metric-tile").length,
+    candles: document.querySelectorAll("#price-chart .k-candle").length,
+    rises: document.querySelectorAll("#price-chart .k-candle.rise").length,
+    falls: document.querySelectorAll("#price-chart .k-candle.fall").length,
+    period: document.querySelector("#technical-period-note")?.textContent,
+    focus: document.querySelector("#technical-focus-value")?.textContent,
     overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
   }));
   assert.ok(technical.chartLabel >= 12);
   assert.ok(technical.metrics >= 6);
+  assert.ok(technical.candles >= 80);
+  assert.ok(technical.rises > 0 && technical.falls > 0);
+  assert.match(technical.period, /10年·月K/);
+  const periodDates = technical.period.match(/(\d{4}-\d{2}-\d{2}) 至 (\d{4}-\d{2}-\d{2})/);
+  assert.ok(periodDates);
+  const periodYears = (new Date(periodDates[2]) - new Date(periodDates[1])) / (365.25 * 86400000);
+  assert.ok(periodYears >= 9.8 && periodYears <= 10.05);
+  assert.match(technical.focus, /开.*高.*低.*收.*量/);
   assert.equal(technical.overflow, 0);
+  await page.locator(".technical-card").screenshot({ path: path.join(os.tmpdir(), "ten-year-kline-390.png") });
+
+  const history = await page.evaluate(async () => {
+    const research = await ResearchData.getCachedResearch("000792.SZ");
+    return { count: research.bars.bars.length, requestedCount: research.bars.requestedCount, start: research.bars.historyStart };
+  });
+  assert.equal(history.requestedCount, 2600);
+  assert.ok(history.count >= 2000);
+  assert.ok(Number(history.start.slice(0, 4)) <= new Date().getFullYear() - 8);
+
+  await page.locator('[data-range="1y"]').click();
+  const dailyCandles = await page.locator("#price-chart .k-candle").count();
+  assert.ok(dailyCandles >= 220 && dailyCandles <= 260);
+  assert.match(await page.locator("#technical-period-note").textContent(), /1年·日K/);
+  await page.locator('[data-range="10y"]').click();
 
   await page.locator("#tab-information").click();
   await page.waitForFunction(() => document.querySelectorAll("#evidence-gap-list .gap-item").length >= 5);
@@ -149,7 +177,11 @@ const { chromium } = loadPlaywright();
   await page.evaluate(() => navigator.serviceWorker?.ready);
   await context.setOffline(true);
   await page.reload({ waitUntil: "domcontentloaded", timeout: 30000 });
-  await page.waitForFunction(() => document.querySelector("#latest-price")?.textContent !== "--", { timeout: 20000 });
+  await page.waitForFunction(() => {
+    const price = document.querySelector("#latest-price")?.textContent;
+    const banner = document.querySelector("#data-state-text")?.textContent || "";
+    return price !== "--" && /缓存|离线/.test(banner);
+  }, null, { timeout: 20000 });
   const offline = await page.evaluate(() => ({
     price: document.querySelector("#latest-price")?.textContent,
     level: document.querySelector("#analysis-level")?.textContent,

@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "ashare-research-";
-const CACHE_NAME = `${CACHE_PREFIX}app-v10`;
+const CACHE_NAME = `${CACHE_PREFIX}app-v11`;
 const APP_SHELL = [
   "./",
   "./index.html",
