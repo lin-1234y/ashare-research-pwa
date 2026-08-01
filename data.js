@@ -708,6 +708,23 @@
     });
   }
 
+  function bollingerBands(values, period = 20, multiplier = 2) {
+    const middle = movingAverage(values, period);
+    const upper = Array(values.length).fill(null);
+    const lower = Array(values.length).fill(null);
+    const width = Array(values.length).fill(null);
+    for (let index = period - 1; index < values.length; index += 1) {
+      const average = middle[index];
+      const window = values.slice(index - period + 1, index + 1);
+      const variance = window.reduce((sum, value) => sum + (value - average) ** 2, 0) / period;
+      const deviation = Math.sqrt(variance);
+      upper[index] = average + multiplier * deviation;
+      lower[index] = average - multiplier * deviation;
+      width[index] = average !== 0 ? (upper[index] - lower[index]) / average * 100 : null;
+    }
+    return { middle, upper, lower, width, period, multiplier };
+  }
+
   function ema(values, period) {
     const alpha = 2 / (period + 1);
     let current = values[0];
@@ -743,9 +760,11 @@
     const bars = rows.map((row) => ({ ...row }));
     const closes = bars.map((row) => row.close);
     const averages = Object.fromEntries([5, 10, 20, 60].map((period) => [period, movingAverage(closes, period)]));
+    const bollinger = bollingerBands(closes, 20, 2);
     const momentum = macd(closes), rsiValues = rsi(closes);
     bars.forEach((row, index) => Object.assign(row, {
       ma5: averages[5][index], ma10: averages[10][index], ma20: averages[20][index], ma60: averages[60][index],
+      bollMiddle: bollinger.middle[index], bollUpper: bollinger.upper[index], bollLower: bollinger.lower[index], bollWidth: bollinger.width[index],
       dif: momentum.dif[index], dea: momentum.dea[index], histogram: momentum.histogram[index], rsi: rsiValues[index]
     }));
     return bars;
@@ -1338,8 +1357,13 @@
       dbGet("information", normalized), dbGet("scores", normalized), dbGet("analyses", normalized), dbGet("stocks", normalized)
     ]);
     if (!quote && !bars && !fundamentals) return null;
+    let resolvedScores = scores;
+    if (quote && fundamentals && bars && !scores?.technical?.bars?.some((row) => row.bollUpper != null)) {
+      resolvedScores = buildScores(quote, fundamentals, bars, information);
+      await dbPut("scores", resolvedScores);
+    }
     const resolvedAnalysis = analysis || (quote && fundamentals && bars ? buildDeepAnalysis(quote, fundamentals, bars, information) : null);
-    const research = { symbol: normalized, stock, quote, bars, fundamentals, information, scores, analysis: resolvedAnalysis, cached: true };
+    const research = { symbol: normalized, stock, quote, bars, fundamentals, information, scores: resolvedScores, analysis: resolvedAnalysis, cached: true };
     research.signals = buildRiskSignals(research);
     return research;
   }
@@ -1424,7 +1448,7 @@
   const listRecent = () => dbAll("recent").then((items) => items.sort((a, b) => b.lastViewed.localeCompare(a.lastViewed)).slice(0, 8));
   const isWatched = (symbol) => dbGet("watchlist", normalizeSymbol(symbol)).then(Boolean);
 
-  const ResearchCore = { normalizeSymbol, marketFromCode, companyType, movingAverage, ema, macd, rsi, enrichBars, aggregateBars, cagr, maxDrawdown, annualizedVolatility, buildScores, buildProfitBridge, buildDeepAnalysis };
+  const ResearchCore = { normalizeSymbol, marketFromCode, companyType, movingAverage, bollingerBands, ema, macd, rsi, enrichBars, aggregateBars, cagr, maxDrawdown, annualizedVolatility, buildScores, buildProfitBridge, buildDeepAnalysis };
   const ResearchData = {
     searchStocks, fetchQuote, fetchBars, fetchFundamentals, fetchInformation, refreshResearch, getCachedResearch, shouldRefresh,
     setWatchlist, listWatchlist, listRecent, isWatched, getFilingState, saveFilingBundle, saveFilingAnalysis,

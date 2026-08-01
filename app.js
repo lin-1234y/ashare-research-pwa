@@ -6,7 +6,7 @@
   const Filings = window.ResearchFilings;
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
-  const COLORS = { grid: "#2d291d", muted: "#8e8879", gold: "#f4cd69", magenta: "#ff4fa3", cyan: "#39d6d0", red: "#ff4967", green: "#34d399", white: "#f6f1df", base: "#080806" };
+  const COLORS = { grid: "#2d291d", muted: "#8e8879", gold: "#f4cd69", orange: "#ff9f43", violet: "#a78bfa", magenta: "#ff4fa3", cyan: "#39d6d0", red: "#ff4967", green: "#34d399", white: "#f6f1df", base: "#080806" };
   const FONT_SCALE_KEY = "ashareResearchPwa.fontScale";
   const TECHNICAL_RANGES = {
     "1y": { years: 1, interval: "day", label: "1年·日K" },
@@ -206,7 +206,7 @@
     const width = 360, height = 365;
     const plot = chartScaffold(width, height, { left: chartLeftMargin(), right: 10, top: 12, bottom: 98 });
     const volumePlot = { left: plot.left, right: plot.right, top: 286, bottom: 334, width: plot.width, height: 48 };
-    const values = rows.flatMap((row) => [row.high, row.low, row.ma20, row.ma60]).filter((value) => value != null && Number.isFinite(Number(value)));
+    const values = rows.flatMap((row) => [row.high, row.low, row.ma5, row.ma10, row.ma20, row.ma60, row.bollUpper, row.bollLower]).filter((value) => value != null && Number.isFinite(Number(value)));
     if (!values.length) return;
     const rawMin = Math.min(...values), rawMax = Math.max(...values), padding = Math.max((rawMax - rawMin) * .04, rawMax * .01);
     const min = rawMin - padding, max = rawMax + padding;
@@ -223,13 +223,15 @@
       const volumeTop = volumeY(row.volume);
       return `<g class="k-candle ${close > open ? "rise" : close < open ? "fall" : "flat"}" data-index="${index}"><line x1="${x(index)}" y1="${y(high)}" x2="${x(index)}" y2="${y(low)}" stroke="${color}" stroke-width="1" vector-effect="non-scaling-stroke"/><rect x="${x(index)-candleWidth/2}" y="${bodyTop}" width="${candleWidth}" height="${bodyHeight}" fill="${color}"/><rect class="volume-bar" x="${x(index)-Math.max(1,candleWidth*.42)}" y="${volumeTop}" width="${Math.max(1,candleWidth*.84)}" height="${Math.max(1,volumePlot.bottom-volumeTop)}" fill="${color}" fill-opacity=".5"/></g>`;
     }).join("");
+    const bollPoints = rows.map((row, index) => ({ index, upper: row.bollUpper, lower: row.bollLower })).filter((point) => Number.isFinite(point.upper) && Number.isFinite(point.lower));
+    const bollArea = bollPoints.length ? `M${bollPoints.map((point) => `${x(point.index).toFixed(2)},${y(point.upper).toFixed(2)}`).join(" L")} L${bollPoints.slice().reverse().map((point) => `${x(point.index).toFixed(2)},${y(point.lower).toFixed(2)}`).join(" L")} Z` : "";
     const tickIndexes = [...new Set([0, .25, .5, .75, 1].map((ratio) => Math.round((rows.length - 1) * ratio)))];
     const dateTicks = tickIndexes.map((index) => {
       const row = rows[index], label = rows.length > 200 ? row.date.slice(0, 7) : row.date.slice(2, 7);
       return `<text x="${x(index)}" y="${height-8}" fill="${COLORS.muted}" font-size="${chartLabelSize()}" text-anchor="${index === 0 ? "start" : index === rows.length-1 ? "end" : "middle"}">${label}</text>`;
     }).join("");
     const target = $("#price-chart");
-    target.innerHTML = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="K线、成交量与移动平均线">${gridMarkup(plot,min,max,(value)=>price(value))}<line x1="${volumePlot.left}" y1="${volumePlot.top}" x2="${volumePlot.right}" y2="${volumePlot.top}" stroke="${COLORS.grid}"/><text x="${plot.left}" y="${volumePlot.top-6}" fill="${COLORS.muted}" font-size="${chartLabelSize()}">成交量</text>${candles}<path d="${linePath(rows.map((row)=>row.ma20),x,y)}" fill="none" stroke="${COLORS.gold}" stroke-width="1.6" vector-effect="non-scaling-stroke"/><path d="${linePath(rows.map((row)=>row.ma60),x,y)}" fill="none" stroke="${COLORS.cyan}" stroke-width="1.5" vector-effect="non-scaling-stroke"/><g id="price-cursor" opacity="0"><line class="cursor-v" y1="${plot.top}" y2="${volumePlot.bottom}" stroke="${COLORS.magenta}" stroke-dasharray="3 3"/><line class="cursor-h" x1="${plot.left}" x2="${plot.right}" stroke="${COLORS.magenta}" stroke-dasharray="3 3"/><circle r="3.5" fill="${COLORS.magenta}" stroke="#fff" stroke-width="1"/></g>${dateTicks}<rect x="${plot.left}" y="${plot.top}" width="${plot.width}" height="${volumePlot.bottom-plot.top}" fill="transparent" id="price-hit"/></svg>`;
+    target.innerHTML = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="K线、成交量、MA5、MA10、MA20、MA60与布林线">${gridMarkup(plot,min,max,(value)=>price(value))}<line x1="${volumePlot.left}" y1="${volumePlot.top}" x2="${volumePlot.right}" y2="${volumePlot.top}" stroke="${COLORS.grid}"/><text x="${plot.left}" y="${volumePlot.top-6}" fill="${COLORS.muted}" font-size="${chartLabelSize()}">成交量</text>${bollArea ? `<path class="boll-band" d="${bollArea}" fill="${COLORS.violet}" fill-opacity=".08"/>` : ""}<path class="boll-line boll-upper" d="${linePath(rows.map((row)=>row.bollUpper),x,y)}" fill="none" stroke="${COLORS.violet}" stroke-width="1.1" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/><path class="boll-line boll-lower" d="${linePath(rows.map((row)=>row.bollLower),x,y)}" fill="none" stroke="${COLORS.violet}" stroke-width="1.1" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>${candles}<path class="ma-line ma5" d="${linePath(rows.map((row)=>row.ma5),x,y)}" fill="none" stroke="${COLORS.gold}" stroke-width="1.45" vector-effect="non-scaling-stroke"/><path class="ma-line ma10" d="${linePath(rows.map((row)=>row.ma10),x,y)}" fill="none" stroke="${COLORS.orange}" stroke-width="1.35" vector-effect="non-scaling-stroke"/><path class="ma-line ma20" d="${linePath(rows.map((row)=>row.ma20),x,y)}" fill="none" stroke="${COLORS.cyan}" stroke-width="1.35" vector-effect="non-scaling-stroke"/><path class="ma-line ma60" d="${linePath(rows.map((row)=>row.ma60),x,y)}" fill="none" stroke="${COLORS.white}" stroke-width="1.1" stroke-opacity=".78" vector-effect="non-scaling-stroke"/><g id="price-cursor" opacity="0"><line class="cursor-v" y1="${plot.top}" y2="${volumePlot.bottom}" stroke="${COLORS.magenta}" stroke-dasharray="3 3"/><line class="cursor-h" x1="${plot.left}" x2="${plot.right}" stroke="${COLORS.magenta}" stroke-dasharray="3 3"/><circle r="3.5" fill="${COLORS.magenta}" stroke="#fff" stroke-width="1"/></g>${dateTicks}<rect x="${plot.left}" y="${plot.top}" width="${plot.width}" height="${volumePlot.bottom-plot.top}" fill="transparent" id="price-hit"/></svg>`;
     const svg = $("svg", target), hit = $("#price-hit", target), cursor = $("#price-cursor", target);
     const showAt = (clientX) => {
       const rect = svg.getBoundingClientRect();
@@ -580,7 +582,7 @@
     if (!tech?.bars?.length) return;
     const adjusted = research.bars?.adjustment !== "raw";
     $("#view-technical .intro-block h2").textContent = adjusted ? "前复权日线研究" : "日线研究（原始口径）";
-    $("#view-technical .intro-block p").textContent = adjusted ? "读取约十年真实前复权日K；1年显示日K、3年显示周K、5年与10年显示月K，均由日线聚合。MA、MACD和RSI仍按日线计算。" : "当前数据源未提供前复权，以下K线按原始日线及其周/月聚合显示并明确标记，不代表未来走势。";
+    $("#view-technical .intro-block p").textContent = adjusted ? "读取约十年真实前复权日K；1年显示日K、3年显示周K、5年与10年显示月K，均由日线聚合。MA5/10/20/60、BOLL(20,2σ)、MACD和RSI仍按日线计算。" : "当前数据源未提供前复权，以下K线按原始日线及其周/月聚合显示；MA5/10/20/60与BOLL(20,2σ)均按日线计算并明确标记，不代表未来走势。";
     const latest = tech.latest, range = TECHNICAL_RANGES[state.technicalRange] || TECHNICAL_RANGES["10y"];
     const cutoff = new Date(`${latest.date}T00:00:00Z`); cutoff.setUTCFullYear(cutoff.getUTCFullYear() - range.years);
     const cutoffDate = cutoff.toISOString().slice(0, 10);
@@ -591,7 +593,8 @@
     $("#technical-focus-value").textContent = `开 ${price(latest.open)} · 高 ${price(latest.high)} · 低 ${price(latest.low)} · 收 ${price(latest.close)} · 量 ${money(latest.volume)}`;
     $("#technical-period-note").textContent = `${range.label} · ${dailyRows[0]?.date || "--"} 至 ${dailyRows.at(-1)?.date || "--"} · ${dailyRows.length}个交易日${limitedHistory ? " · 上市历史不足所选区间，已展示全部可用数据" : ""}${range.interval === "day" ? "" : " · 指标按日线计算、期末取样"}`;
     const maPosition = (value) => value == null ? "样本不足" : latest.close >= value ? "价格在上" : "价格在下";
-    const metrics=[["MA5",price(latest.ma5),maPosition(latest.ma5)],["MA20",price(latest.ma20),maPosition(latest.ma20)],["MA60",price(latest.ma60),maPosition(latest.ma60)],["MACD",n(latest.histogram,3),latest.histogram==null?"样本不足":latest.histogram>=0?"红柱":"绿柱"],["RSI14",n(latest.rsi,1),latest.rsi==null?"样本不足":latest.rsi>70?"偏热":latest.rsi<30?"偏弱":"中性"],["波动率",pct(tech.volatility),tech.volatility==null?"样本不足":"年化估算"]];
+    const bollState = latest.bollUpper == null ? "样本不足" : latest.close > latest.bollUpper ? "突破上轨" : latest.close < latest.bollLower ? "跌破下轨" : `轨道内 · 宽${pct(latest.bollWidth)}`;
+    const metrics=[["MA5",price(latest.ma5),maPosition(latest.ma5)],["MA10",price(latest.ma10),maPosition(latest.ma10)],["MA20 / BOLL中",price(latest.ma20),maPosition(latest.ma20)],["MA60",price(latest.ma60),maPosition(latest.ma60)],["BOLL(20,2σ)",latest.bollUpper==null?"--":`${price(latest.bollLower)}–${price(latest.bollUpper)}`,bollState],["MACD",n(latest.histogram,3),latest.histogram==null?"样本不足":latest.histogram>=0?"红柱":"绿柱"],["RSI14",n(latest.rsi,1),latest.rsi==null?"样本不足":latest.rsi>70?"偏热":latest.rsi<30?"偏弱":"中性"],["波动率",pct(tech.volatility),tech.volatility==null?"样本不足":"年化估算"]];
     $("#technical-metrics").innerHTML=metrics.map(([label,value,note])=>`<article class="metric-tile"><span>${label}</span><strong>${value}</strong><small>${note}</small></article>`).join("");
     renderPriceChart(rows); renderMacdChart(rows); renderRsiChart(rows);
     $("#level-grid").innerHTML=`<article class="level-card support"><span>20日规则支撑</span><strong>${price(tech.support)}</strong></article><article class="level-card resistance"><span>20日规则压力</span><strong>${price(tech.resistance)}</strong></article>`;

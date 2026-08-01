@@ -79,6 +79,20 @@ test("calculates technical indicators without changing input length", () => {
   assert.ok(Number.isFinite(enriched.at(-1).ma60));
   assert.ok(Number.isFinite(enriched.at(-1).rsi));
   assert.ok(Number.isFinite(enriched.at(-1).histogram));
+  assert.ok(Number.isFinite(enriched.at(-1).bollUpper));
+  assert.ok(Number.isFinite(enriched.at(-1).bollLower));
+  assert.equal(enriched.at(-1).bollMiddle, enriched.at(-1).ma20);
+});
+
+test("calculates standard 20-day Bollinger bands with two population deviations", () => {
+  const values = Array.from({ length: 20 }, (_, index) => index + 1);
+  const bands = ResearchCore.bollingerBands(values, 20, 2);
+  const deviation = Math.sqrt(33.25);
+  assert.equal(bands.middle[18], null);
+  assert.equal(bands.middle[19], 10.5);
+  assert.ok(Math.abs(bands.upper[19] - (10.5 + 2 * deviation)) < 1e-10);
+  assert.ok(Math.abs(bands.lower[19] - (10.5 - 2 * deviation)) < 1e-10);
+  assert.ok(bands.width[19] > 200);
 });
 
 test("aggregates daily bars into auditable monthly candles", () => {

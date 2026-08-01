@@ -100,6 +100,13 @@ const { chromium } = loadPlaywright();
     candles: document.querySelectorAll("#price-chart .k-candle").length,
     rises: document.querySelectorAll("#price-chart .k-candle.rise").length,
     falls: document.querySelectorAll("#price-chart .k-candle.fall").length,
+    ma5: document.querySelectorAll("#price-chart .ma-line.ma5").length,
+    ma10: document.querySelectorAll("#price-chart .ma-line.ma10").length,
+    bollUpper: document.querySelectorAll("#price-chart .boll-line.boll-upper").length,
+    bollLower: document.querySelectorAll("#price-chart .boll-line.boll-lower").length,
+    bollArea: document.querySelectorAll("#price-chart .boll-band").length,
+    legend: document.querySelector(".technical-card .chart-legend")?.textContent,
+    intro: document.querySelector("#view-technical .intro-block p")?.textContent,
     period: document.querySelector("#technical-period-note")?.textContent,
     focus: document.querySelector("#technical-focus-value")?.textContent,
     overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
@@ -108,6 +115,13 @@ const { chromium } = loadPlaywright();
   assert.ok(technical.metrics >= 6);
   assert.ok(technical.candles >= 80);
   assert.ok(technical.rises > 0 && technical.falls > 0);
+  assert.equal(technical.ma5, 1);
+  assert.equal(technical.ma10, 1);
+  assert.equal(technical.bollUpper, 1);
+  assert.equal(technical.bollLower, 1);
+  assert.equal(technical.bollArea, 1);
+  assert.match(technical.legend, /MA5.*MA10.*BOLL/);
+  assert.match(technical.intro, /BOLL\(20,2σ\)/);
   assert.match(technical.period, /10年·月K/);
   const periodDates = technical.period.match(/(\d{4}-\d{2}-\d{2}) 至 (\d{4}-\d{2}-\d{2})/);
   assert.ok(periodDates);
