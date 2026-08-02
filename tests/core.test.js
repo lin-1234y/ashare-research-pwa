@@ -64,6 +64,60 @@ test("normalizes Shanghai, Shenzhen and Beijing symbols", () => {
   assert.equal(ResearchCore.normalizeSymbol("920036"), "920036.BJ");
 });
 
+test("normalizes individual margin-trading history and derives daily balance changes", () => {
+  const rows = ResearchCore.normalizeMarginTradingRows([
+    { DATE: "2026-07-30 00:00:00", RZYE: 5_540_165_979, RQYE: 7_159_324, RZRQYE: 5_547_325_303, RZMRE: 184_404_127, RZCHE: 166_130_419, RZJME: 18_273_708, RZJME5D: -86_121_259, RQYL: 256_975, RZYEZB: 3.758, SPJ: 27.86 },
+    { DATE: "2026-07-29 00:00:00", RZYE: 5_521_892_271, RQYE: 9_232_676, RZRQYE: 5_531_124_947, RZMRE: 179_951_990, RZCHE: 237_565_073, RZJME: -57_613_083, RQYL: 334_275, RZYEZB: 3.778, SPJ: 27.62 }
+  ]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].date, "2026-07-29");
+  assert.equal(rows[1].date, "2026-07-30");
+  assert.equal(rows[1].financingNetBuy, 18_273_708);
+  assert.equal(rows[1].financingBalanceChange, 18_273_708);
+  assert.equal(rows[1].securitiesLendingBalance, 7_159_324);
+  assert.equal(rows[1].financingBalanceToFloatMarketCapPct, 3.758);
+});
+
+test("normalizes shareholder counts and keeps the latest disclosure first", () => {
+  const rows = ResearchCore.normalizeShareholderRows([
+    { END_DATE: "2026-02-28", HOLDER_NUM: 203583, PRE_HOLDER_NUM: 179852, HOLDER_NUM_RATIO: 13.1986, AVG_HOLD_NUM: 25992 },
+    { END_DATE: "2026-03-31", HOLDER_NUM: 196434, PRE_HOLDER_NUM: 203583, HOLDER_NUM_CHANGE: -7149, HOLDER_NUM_RATIO: -3.5116, AVG_HOLD_NUM: 26938 }
+  ]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].date, "2026-03-31");
+  assert.equal(rows[0].holderCount, 196434);
+  assert.equal(rows[0].holderCountChange, -7149);
+  assert.equal(rows[0].holderCountChangePct, -3.5116);
+});
+
+test("normalizes cash equity fundraising and excludes non-cash share issues", () => {
+  const rows = ResearchCore.normalizeEquityFinancingRows({
+    ipo: [{ APPLY_DATE: "2008-08-05", LISTING_DATE: "2008-08-18", TOTAL_ISSUE_NUM: 300000, ISSUE_PRICE: 2.18, TOTAL_RAISE_FUNDS: 65.4, NETSUMFINA: 63.69410645 }],
+    seo: [
+      { ISSUE_DATE: "2017-01-12", ISSUE_LISTING_DATE: "2017-01-17", ISSUE_WAY: "网下定价发行", ISSUE_NUM: 1410105755, ISSUE_PRICE: 8.51, TOTAL_RAISE_FUNDS: 11999999975.05, NET_RAISE_FUNDS: 11934105066.24 },
+      { ISSUE_LISTING_DATE: "2015-06-04", ISSUE_WAY: "吸收合并", ISSUE_NUM: 11138692293, TOTAL_RAISE_FUNDS: 62710837609.59, NET_RAISE_FUNDS: 62710837609.59 }
+    ],
+    allotment: [{ EQUITY_RECORD_DATE: "2023-11-29", LISTING_DATE: "2023-12-25", ISSUE_NUM: 85251672, ISSUE_PRICE: 21.16, TOTAL_RAISE_FUNDS: 1803925379.52, NET_RAISE_FUNDS: 1798339155.6 }]
+  });
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows.map((row) => row.type), ["配股", "增发", "IPO"]);
+  assert.equal(rows.find((row) => row.type === "IPO").netAmount, 6_369_410_645);
+  assert.equal(rows.find((row) => row.type === "IPO").issueShares, 3_000_000_000);
+  assert.ok(!rows.some((row) => /吸收合并/.test(row.issueWay)));
+});
+
+test("normalizes dividend plans and estimates the disclosed cash amount", () => {
+  const rows = ResearchCore.normalizeDividendRows([
+    { REPORT_DATE: "2025-12-31", PLAN_NOTICE_DATE: "2026-03-28", PRETAX_BONUS_RMB: 1.2, TOTAL_SHARES: 28_698_864_088, ASSIGN_PROGRESS: "股东大会决议通过", IMPL_PLAN_PROFILE: "10派1.20元(含税)", DIVIDENT_RATIO: 0.01948 }
+  ]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].reportDate, "2025-12-31");
+  assert.equal(rows[0].cashPer10, 1.2);
+  assert.equal(rows[0].estimatedCashDividend, 3_443_863_690.56);
+  assert.equal(Number(rows[0].dividendYieldPct.toFixed(3)), 1.948);
+  assert.match(rows[0].plan, /10派1\.20元/);
+});
+
 test("classifies financial industries", () => {
   assert.equal(ResearchCore.companyType("国有大型银行"), "bank");
   assert.equal(ResearchCore.companyType("证券Ⅱ"), "broker");
@@ -82,6 +136,8 @@ test("calculates technical indicators without changing input length", () => {
   assert.ok(Number.isFinite(enriched.at(-1).bollUpper));
   assert.ok(Number.isFinite(enriched.at(-1).bollLower));
   assert.equal(enriched.at(-1).bollMiddle, enriched.at(-1).ma20);
+  assert.ok(Number.isFinite(enriched.at(-1).atr14));
+  assert.ok(Number.isFinite(enriched.at(-1).atrPercent));
 });
 
 test("calculates standard 20-day Bollinger bands with two population deviations", () => {
@@ -93,6 +149,73 @@ test("calculates standard 20-day Bollinger bands with two population deviations"
   assert.ok(Math.abs(bands.upper[19] - (10.5 + 2 * deviation)) < 1e-10);
   assert.ok(Math.abs(bands.lower[19] - (10.5 - 2 * deviation)) < 1e-10);
   assert.ok(bands.width[19] > 200);
+});
+
+test("calculates ATR14 with true range and Wilder smoothing", () => {
+  const rows = Array.from({ length: 16 }, (_, index) => ({
+    high: 11 + index,
+    low: 9 + index,
+    close: 10 + index
+  }));
+  const atr = ResearchCore.averageTrueRange(rows, 14);
+  assert.equal(atr.values[12], null);
+  assert.equal(atr.values[13], 2);
+  assert.equal(atr.values[15], 2);
+  assert.deepEqual(atr.trueRanges.slice(0, 3), [2, 2, 2]);
+});
+
+test("interprets governance announcements without pretending the body was read", () => {
+  const result = ResearchCore.interpretInformationItem({
+    type: "公告",
+    title: "公司董事会授权管理办法",
+    date: "2026-08-01",
+    source: "公告索引"
+  });
+  assert.equal(result.eventType, "治理制度");
+  assert.equal(result.priority, "low");
+  assert.equal(result.evidenceScope, "仅公告标题");
+  assert.match(result.fact, /当前未读取原文正文/);
+  assert.match(result.financialLink, /不应据标题直接/);
+  const overlapping = ResearchCore.interpretInformationItem({ type: "公告", title: "公司关联交易管理办法", date: "2026-08-01", source: "公告索引" });
+  assert.equal(overlapping.eventType, "治理制度");
+  assert.equal(overlapping.priority, "low");
+});
+
+test("raises attention for litigation and keeps media information unverified", () => {
+  const risk = ResearchCore.interpretInformationItem({ type: "公告", title: "关于重大诉讼进展的公告", date: "2026-07-31", source: "公告索引" });
+  assert.equal(risk.eventType, "风险与监管");
+  assert.equal(risk.priority, "high");
+  assert.ok(risk.questions.some((question) => /预计负债|减值/.test(question)));
+  const news = ResearchCore.interpretInformationItem({ type: "新闻", title: "公司举办投资者交流活动", summary: "市场关注后续经营安排", date: "2026-07-31", source: "公开媒体" });
+  assert.equal(news.eventType, "媒体信息");
+  assert.equal(news.evidenceScope, "媒体标题＋公开摘要");
+  assert.ok(news.questions.some((question) => /正式披露/.test(question)));
+});
+
+test("matches a media headline to the corresponding official announcement PDF", () => {
+  const news = {
+    id: "news-1",
+    type: "新闻",
+    title: "盐湖股份：第九届董事会第二十次（临时）会议决议公告",
+    date: "2026-07-31"
+  };
+  const official = {
+    id: "official-1",
+    type: "公告",
+    title: "青海盐湖工业股份有限公司第九届董事会第二十次(临时)会议决议公告",
+    date: "2026-08-01",
+    pdfUrl: "https://pdf.example/official.pdf"
+  };
+  const unrelated = {
+    id: "official-2",
+    type: "公告",
+    title: "青海盐湖工业股份有限公司关于年度分红的公告",
+    date: "2026-08-01",
+    pdfUrl: "https://pdf.example/unrelated.pdf"
+  };
+  assert.equal(ResearchCore.matchOfficialInformationItem(news, [unrelated, official])?.id, official.id);
+  assert.equal(ResearchCore.matchOfficialInformationItem({ ...news, title: "盐湖股份举办投资者交流会" }, [unrelated]), null);
+  assert.equal(ResearchCore.matchOfficialInformationItem(official, [unrelated]), official);
 });
 
 test("aggregates daily bars into auditable monthly candles", () => {
@@ -144,10 +267,23 @@ test("labels automated deep analysis as screening and preserves evidence gaps", 
   const inputs = makeDeepInputs();
   const analysis = ResearchCore.buildDeepAnalysis(...Object.values(inputs));
   assert.equal(analysis.reportScope, "结构化穿透筛查（非完整研报）");
+  assert.equal(analysis.version, "deep-analysis-v2");
   assert.ok(analysis.evidenceCompleteness >= 70);
   assert.ok(analysis.evidenceGaps.some((item) => item.title.includes("分部价量本")));
   assert.ok(analysis.checklist.some((item) => item.status === "证据不足"));
   assert.equal(analysis.scenarios.available, true);
+  assert.equal(analysis.fiveAnswers.length, 5);
+  for (const answer of analysis.fiveAnswers) {
+    assert.ok(answer.verdict.length >= 20);
+    assert.ok(answer.facts.length >= 4);
+    assert.ok(answer.calculations.length >= 2);
+    assert.ok(answer.judgments.length >= 2);
+    assert.ok(answer.alternatives.length >= 1);
+    assert.ok(answer.gaps.length >= 1);
+    assert.ok(answer.falsification.length >= 1);
+    assert.ok(answer.tracking.length >= 1);
+  }
+  assert.ok(analysis.fiveAnswers[2].calculations.some((item) => item.label === "经营现金流/归母"));
 });
 
 test("uses financial-industry evidence instead of industrial cash and inventory rules", () => {

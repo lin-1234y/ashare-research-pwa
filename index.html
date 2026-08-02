@@ -19,7 +19,7 @@
       document.documentElement.dataset.fontScale = "comfortable";
     }
   </script>
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=33">
   <title>A股研究</title>
 </head>
 <body>
@@ -35,13 +35,13 @@
 
     <main class="app-main">
       <section class="search-panel" aria-label="股票搜索">
+        <div class="search-panel-head"><strong>搜索个股</strong><small id="search-hint">代码 / 名称 · 仅存本机</small></div>
         <form id="search-form" class="search-form" autocomplete="off">
-          <label for="stock-search">搜索A股</label>
+          <label class="visually-hidden" for="stock-search">搜索A股</label>
           <div class="search-row">
-            <input id="stock-search" type="search" inputmode="search" placeholder="输入代码或名称，例如 000792" aria-describedby="search-hint">
+            <input id="stock-search" type="search" inputmode="search" placeholder="代码或名称，例如 000792" aria-describedby="search-hint">
             <button class="primary-button" type="submit">研究</button>
           </div>
-          <small id="search-hint">按名称或六位代码查询，研究结果仅保存在当前设备</small>
         </form>
         <div class="search-results" id="search-results" hidden></div>
         <div class="quick-lists">
@@ -69,6 +69,21 @@
       </div>
 
       <section class="view active" id="view-overview" data-view="overview" aria-labelledby="tab-overview">
+        <section class="section-block overview-terminal">
+          <div class="section-head"><div><span class="eyebrow">FINANCIAL &amp; MARKET SNAPSHOT</span><h2>财务与市场快照</h2></div><small id="overview-snapshot-period">--</small></div>
+          <p class="snapshot-intro">按截图指标体系整理，全部绑定当前个股的真实财报与行情；规则计算和来源缺口会单独标注。</p>
+          <div class="overview-primary-metrics" id="overview-primary-metrics"></div>
+          <div class="overview-snapshot-layout">
+            <article class="overview-profit-card">
+              <div class="chart-head"><div><span>单季同季财报</span><strong>单季度归母净利润</strong></div><small>亿元</small></div>
+              <div class="overview-profit-chart" id="overview-quarter-profit-chart"></div>
+              <p>由累计披露值按季度相减；柱高不代表预测，点击股票刷新后按最新报告期更新。</p>
+            </article>
+            <div class="overview-field-groups" id="overview-field-groups"></div>
+          </div>
+          <p class="snapshot-source" id="overview-snapshot-source">等待真实数据</p>
+        </section>
+
         <section class="research-hero laser-frame">
           <div class="research-kicker"><span class="eyebrow">PENETRATING RESEARCH</span><span class="evidence-badge" id="analysis-level">等待三表</span></div>
           <h2 id="deep-verdict">正在建立穿透研究结论</h2>
@@ -97,11 +112,6 @@
         <section class="section-block">
           <div class="section-head"><div><span class="eyebrow">SCORE BREAKDOWN</span><h2>五维评分</h2></div><small>点击查看真实输入与阈值</small></div>
           <div class="score-grid" id="score-grid"><div class="skeleton tall"></div></div>
-        </section>
-
-        <section class="section-block">
-          <div class="section-head"><div><span class="eyebrow">MARKET SNAPSHOT</span><h2>市场快照</h2></div></div>
-          <div class="snapshot-grid" id="snapshot-grid"></div>
         </section>
 
         <section class="section-block">
@@ -203,13 +213,16 @@
 
       <section class="view" id="view-technical" data-view="technical" aria-labelledby="tab-technical" hidden>
         <section class="section-block intro-block"><span class="eyebrow">TECHNICALS</span><h2>前复权日线研究</h2><p>技术指标由浏览器基于真实日K计算，不代表未来走势。</p></section>
-        <section class="technical-strip" id="technical-metrics"></section>
+        <section class="technical-strip trend-strip" id="technical-metrics" aria-label="趋势摘要"></section>
         <section class="chart-card technical-card">
           <div class="chart-head"><div class="technical-focus"><span id="technical-focus-date">--</span><strong id="technical-focus-value">移动K线查看开高低收</strong></div><div class="chart-tools"><div class="range-control"><button type="button" data-range="1y">1年</button><button type="button" data-range="3y">3年</button><button type="button" data-range="5y">5年</button><button class="active" type="button" data-range="10y">10年</button></div><small id="technical-period-note">10年·月K</small></div></div>
-          <div class="chart-wrap price-chart" id="price-chart"></div><div class="chart-legend"><span class="legend-red">红K上涨</span><span class="legend-green">绿K下跌</span><span class="legend-gold">日MA5</span><span class="legend-orange">日MA10</span><span class="legend-cyan">日MA20 / BOLL中轨</span><span class="legend-white">日MA60</span><span class="legend-violet legend-dashed">BOLL上下轨</span><span class="legend-volume">成交量</span></div>
+          <div class="chart-wrap price-chart" id="price-chart"></div><div class="chart-legend"><span class="legend-red">红K上涨</span><span class="legend-green">绿K下跌</span><span class="legend-gold">日MA5</span><span class="legend-orange">日MA10</span><span class="legend-cyan">日MA20</span><span class="legend-white">日MA60</span><span class="legend-volume">成交量</span></div>
         </section>
-        <section class="chart-card"><div class="chart-head"><div><span>动量</span><strong>MACD</strong></div><small>DIF / DEA / 柱</small></div><div class="chart-wrap macd-chart" id="macd-chart"></div></section>
-        <section class="chart-card"><div class="chart-head"><div><span>强弱</span><strong>RSI14</strong></div><small>30 / 70</small></div><div class="chart-wrap rsi-chart" id="rsi-chart"></div></section>
+        <section class="section-block indicator-lab">
+          <div class="section-head"><div><span class="eyebrow">INDICATOR LAB</span><h2>技术指标</h2></div><small>点击弹窗查看</small></div>
+          <div class="indicator-launchers" id="indicator-launchers"></div>
+          <p class="indicator-lab-note">MACD、RSI、BOLL与ATR由日线计算；融资融券来自公开日频数据并单独标注截止日。所有指标只用于研究观察，不构成买卖信号。</p>
+        </section>
         <section class="section-block"><div class="section-head"><div><span class="eyebrow">LEVELS</span><h2>支撑与压力</h2></div></div><div class="level-grid" id="level-grid"></div></section>
       </section>
 
@@ -257,12 +270,63 @@
     <button class="secondary-button full-width" id="render-evidence-page" type="button">查看原页</button>
   </dialog>
 
+  <dialog class="indicator-dialog" id="indicator-dialog" aria-labelledby="indicator-dialog-title">
+    <div class="dialog-head indicator-dialog-head"><div><span class="eyebrow" id="indicator-dialog-kicker">TECHNICAL INDICATOR</span><h2 id="indicator-dialog-title">技术指标</h2></div><button class="icon-button" id="close-indicator" type="button" aria-label="关闭技术指标">×</button></div>
+    <div class="indicator-dialog-meta"><div><span>最新值</span><strong id="indicator-dialog-value">--</strong></div><div><span>规则状态</span><strong id="indicator-dialog-status">--</strong></div></div>
+    <p class="indicator-dialog-description" id="indicator-dialog-description"></p>
+    <div class="indicator-dialog-period" id="indicator-dialog-period">--</div>
+    <div class="indicator-dialog-chart" id="indicator-dialog-chart"></div>
+    <div class="chart-legend indicator-dialog-legend" id="indicator-dialog-legend"></div>
+    <p class="indicator-dialog-formula" id="indicator-dialog-formula"></p>
+  </dialog>
+
+  <dialog class="capital-dialog" id="capital-dialog" aria-labelledby="capital-dialog-title">
+    <div class="dialog-head capital-dialog-head"><div><span class="eyebrow">CAPITAL RETURN &amp; EQUITY FUNDING</span><h2 id="capital-dialog-title">分红与股权募资明细</h2></div><button class="icon-button" id="close-capital-dialog" type="button" aria-label="关闭分红与股权募资明细">×</button></div>
+    <div id="capital-dialog-body"></div>
+  </dialog>
+
+  <dialog class="information-dialog" id="information-dialog" aria-labelledby="information-dialog-title">
+    <div class="dialog-head information-dialog-head"><div><span class="eyebrow">RULE INTERPRETATION</span><h2 id="information-dialog-title">公告与新闻解读</h2></div><button class="icon-button" id="close-information-dialog" type="button" aria-label="关闭解读">×</button></div>
+    <div class="information-dialog-meta" id="information-dialog-meta"></div>
+    <h3 class="information-source-title" id="information-source-title">--</h3>
+    <div class="interpretation-priority" id="interpretation-priority"></div>
+    <section class="information-deep-panel" id="information-deep-panel" hidden>
+      <div class="information-deep-head"><div><span class="eyebrow">DOCUMENT DEEP READ</span><h3>公告正文深度解读</h3></div><strong id="information-deep-status">正文未读取</strong></div>
+      <p id="information-deep-message">高关注事项需要读取公告PDF全文后才能形成详细分析。</p>
+      <div class="information-deep-actions"><button class="primary-button" id="start-information-deep-read" type="button">读取公告正文</button><label class="secondary-button" for="information-pdf-input">选择已下载PDF</label><input id="information-pdf-input" type="file" accept="application/pdf,.pdf" hidden><button class="secondary-button" id="cancel-information-deep-read" type="button" hidden>取消解析</button></div>
+      <div class="information-deep-progress" id="information-deep-progress" hidden><progress id="information-deep-progress-bar" max="100" value="0"></progress><strong id="information-deep-progress-title">准备读取</strong><small id="information-deep-progress-detail">--</small></div>
+      <div class="information-deep-result" id="information-deep-result" hidden>
+        <article class="information-document-check" id="information-document-check" hidden></article>
+        <section class="information-reader-view" id="information-reader-view">
+          <div class="information-reader-head"><span class="eyebrow">READER VIEW</span><h3>先看解读</h3><p id="information-reader-verdict"></p></div>
+          <div class="information-reader-grid">
+            <article><span>披露事实</span><ul id="information-reader-facts"></ul></article>
+            <article><span>分析判断</span><ul id="information-reader-judgments"></ul></article>
+            <article><span>风险边界</span><ul id="information-reader-risks"></ul></article>
+            <article><span>下一步跟踪</span><ul id="information-reader-next"></ul></article>
+          </div>
+        </section>
+        <article class="information-deep-conclusion" id="information-deep-conclusion"></article>
+        <details class="information-parser-details"><summary>查看解析与证据统计</summary><div class="information-deep-summary" id="information-deep-summary"></div></details>
+        <div class="information-deep-modules" id="information-deep-modules"></div>
+        <details class="information-evidence-details"><summary>查看全部页码证据</summary><div id="information-deep-evidence"></div></details>
+        <div class="information-deep-gaps" id="information-deep-gaps"></div>
+      </div>
+    </section>
+    <section class="interpretation-section fact"><span>DISCLOSED FACT</span><h4>当前已知事实</h4><p id="interpretation-fact"></p></section>
+    <section class="interpretation-section rule"><span>RULE VIEW</span><h4>规则解读</h4><p id="interpretation-rule"></p></section>
+    <section class="interpretation-section"><span>FINANCIAL LINK</span><h4>与财务分析的关联</h4><p id="interpretation-financial-link"></p><div class="interpretation-dimensions" id="interpretation-dimensions"></div></section>
+    <section class="interpretation-section questions"><span>VERIFY NEXT</span><h4>必须核实的问题</h4><ol id="interpretation-questions"></ol></section>
+    <p class="interpretation-boundary" id="interpretation-boundary"></p>
+    <a class="primary-button information-source-link" id="open-information-source" target="_blank" rel="noopener noreferrer">打开原文核实 ↗</a>
+  </dialog>
+
   <div class="loading-layer" id="loading-layer" hidden><div class="loading-card"><span class="spinner"></span><strong id="loading-title">正在读取真实数据</strong><small id="loading-detail">行情、财务、公告可能需要几秒钟</small></div></div>
   <div class="toast" id="toast" hidden></div>
 
   <script src="./stock-api.iife.min.js"></script>
-  <script src="./data.js"></script>
-  <script src="./filings.js"></script>
-  <script src="./app.js"></script>
+  <script src="./data.js?v=33"></script>
+  <script src="./filings.js?v=33"></script>
+  <script src="./app.js?v=33"></script>
 </body>
 </html>

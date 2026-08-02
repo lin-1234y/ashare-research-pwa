@@ -2,7 +2,8 @@
   "use strict";
 
   const root = typeof window !== "undefined" ? window : globalThis;
-  const ENGINE_VERSION = "filing-deep-analysis-v2";
+  const ENGINE_VERSION = "filing-deep-analysis-v3";
+  const INFORMATION_ANALYSIS_VERSION = "information-document-analysis-v3";
   const MAX_FILE_BYTES = 80 * 1024 * 1024;
   const MIN_TEXT_PER_PAGE = 24;
   let pdfjsPromise = null;
@@ -96,8 +97,9 @@
   }
 
   function pageSection(lines) {
-    const headings = lines.slice(0, 14).filter((line) => line.length >= 3 && line.length <= 48);
-    return headings.find((line) => /管理层讨论|经营情况讨论|财务报告|财务报表附注|公司治理|重要事项|风险因素|主营业务|审计报告|分部信息/.test(line)) || headings[0] || "财报正文";
+    const headings = lines.slice(0, 18).filter((line) => line.length >= 3 && line.length <= 56);
+    const meaningful = headings.filter((line) => !/证券代码|证券简称|公告编号|股票代码|公司代码|统一社会信用代码/.test(line));
+    return meaningful.find((line) => /管理层讨论|经营情况讨论|财务报告|财务报表附注|公司治理|重要事项|风险因素|主营业务|审计报告|分部信息|业绩预告|业绩快报|季度报告|半年度报告|年度报告/.test(line)) || meaningful[0] || "公告正文";
   }
 
   function makeExcerpt(text, pattern, maxLength = 300) {
@@ -272,14 +274,12 @@
     return { bytes, blob: new Blob([bytes], { type: "application/pdf" }), acquisition: "automatic", size: bytes.byteLength };
   }
 
-  async function importFiling(fileOrUrl, filingRef, progressCallback = () => {}, options = {}) {
-    const Data = root.ResearchData;
-    if (!Data) throw new Error("研究数据库尚未初始化");
+  async function readPdfPages(fileOrUrl, documentRef = {}, progressCallback = () => {}, options = {}) {
     const signal = options.signal;
-    const source = await inputBytes(fileOrUrl, filingRef, signal);
-    await storageCheck(source.acquisition === "upload" || options.keepBlob ? source.size : Math.min(source.size * .2, 15 * 1024 * 1024));
-    if (signal?.aborted) throw new DOMException("已取消财报解析", "AbortError");
-    progressCallback({ stage: "loading", current: 0, total: 1, message: `正在加载 ${(source.size / 1024 / 1024).toFixed(1)}MB 财报` });
+    const source = await inputBytes(fileOrUrl, documentRef, signal);
+    if (options.checkStorage) await storageCheck(source.acquisition === "upload" || options.keepBlob ? source.size : Math.min(source.size * .2, 15 * 1024 * 1024));
+    if (signal?.aborted) throw new DOMException("已取消PDF解析", "AbortError");
+    progressCallback({ stage: "loading", current: 0, total: 1, message: `正在加载 ${(source.size / 1024 / 1024).toFixed(1)}MB PDF` });
     const pdfjs = await loadPdfJs();
     const loadingTask = pdfjs.getDocument({
       data: source.bytes,
@@ -293,20 +293,26 @@
     const pages = [];
     let textLength = 0;
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
-      if (signal?.aborted) throw new DOMException("已取消财报解析", "AbortError");
+      if (signal?.aborted) throw new DOMException("已取消PDF解析", "AbortError");
       const page = await pdf.getPage(pageNumber);
       const content = await page.getTextContent({ includeMarkedContent: false, disableNormalization: false });
       const lines = textContentToLines(content.items);
       const text = lines.join("\n");
       textLength += text.length;
       const tableCandidates = lines.filter((line) => (line.match(/-?\d[\d,.]*%?/g) || []).length >= 2 && line.length <= 500).slice(0, 40);
-      pages.push({ reportId: filingRef.id, pageNumber, section: pageSection(lines), text, tableCandidates });
+      pages.push({ reportId: documentRef.id || "temporary-document", pageNumber, section: pageSection(lines), text, tableCandidates });
       page.cleanup();
       progressCallback({ stage: "extracting", current: pageNumber, total: pdf.numPages, message: `正在解析第 ${pageNumber}/${pdf.numPages} 页` });
     }
     await loadingTask.destroy();
-    if (textLength / Math.max(1, pages.length) < MIN_TEXT_PER_PAGE) throw new Error("该PDF几乎没有可复制文字，可能是扫描件；请改用文字版财报");
-    const metadata = inferDocumentMetadata(filingRef, pages);
+    if (textLength / Math.max(1, pages.length) < MIN_TEXT_PER_PAGE) throw new Error("该PDF几乎没有可复制文字，可能是扫描件；请改用文字版PDF");
+    return { source, pages, textLength, metadata: inferDocumentMetadata(documentRef, pages) };
+  }
+
+  async function importFiling(fileOrUrl, filingRef, progressCallback = () => {}, options = {}) {
+    const Data = root.ResearchData;
+    if (!Data) throw new Error("研究数据库尚未初始化");
+    const { source, pages, textLength, metadata } = await readPdfPages(fileOrUrl, filingRef, progressCallback, { ...options, checkStorage: true });
     const contentFingerprint = hash(`${filingRef.symbol}-${metadata.period}-${source.size}-${pages.slice(0, 6).map((page) => page.text.slice(0, 600)).join("|")}`);
     const stableId = source.acquisition === "upload" ? `filing-${contentFingerprint}` : filingRef.id || `filing-${contentFingerprint}`;
     const filing = {
@@ -329,6 +335,191 @@
     const state = await Data.saveFilingBundle(filing.symbol, filing, pages, evidence);
     progressCallback({ stage: "complete", current: pages.length, total: pages.length, message: `完成：${pages.length}页，${evidence.length}条证据` });
     return { filing, pages, evidence, state };
+  }
+
+  function compactDocumentText(value, limit = 180) {
+    const text = String(value || "")
+      .replace(/[\uF000-\uF8FF]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    return text.length > limit ? `${text.slice(0, limit).replace(/[，、；：\s]+$/g, "")}…` : text;
+  }
+
+  function detectInformationDocument(item, fullText) {
+    const title = String(item?.title || "");
+    const sample = fullText.slice(0, 16000);
+    const detectedCompany = sample.match(/([\u3400-\u9fff]{2,32}(?:股份有限公司|有限责任公司))/)?.[1] || "";
+    const expectedEntity = title.match(/^([^:：]{2,16})[:：]/)?.[1]?.replace(/股份有限公司|有限公司/g, "").trim() || "";
+    const requestedType = /业绩预告/.test(title) ? "forecast"
+      : /业绩快报/.test(title) ? "express"
+        : /年度报告|半年度报告|季度报告|一季报|三季报/.test(title) ? "periodic" : "unknown";
+    const detectedType = /业绩预告/.test(sample) ? "forecast"
+      : /业绩快报/.test(sample) ? "express"
+        : /(?:第一|第三|一|三)季度报告|半年度报告|年度报告/.test(sample) ? "periodic" : "unknown";
+    const entityToken = expectedEntity.replace(/股份$|集团$|控股$/g, "");
+    const entityMismatch = Boolean(entityToken && detectedCompany && !detectedCompany.includes(entityToken) && !sample.slice(0, 3000).includes(entityToken));
+    const typeMismatch = requestedType !== "unknown" && detectedType !== "unknown" && requestedType !== detectedType;
+    const status = entityMismatch || typeMismatch ? "mismatch" : detectedCompany || detectedType !== "unknown" ? "matched" : "review";
+    const typeLabels = { forecast: "业绩预告", express: "业绩快报", periodic: "定期报告", unknown: "文档类型待确认" };
+    const reasons = [];
+    if (entityMismatch) reasons.push(`当前事项主体“${expectedEntity}”与PDF识别主体“${detectedCompany}”不一致`);
+    if (typeMismatch) reasons.push(`当前事项需要${typeLabels[requestedType]}，但PDF识别为${typeLabels[detectedType]}`);
+    if (!reasons.length && status === "matched") reasons.push(`PDF识别为${detectedCompany || "当前公司"}的${typeLabels[detectedType]}`);
+    if (!reasons.length) reasons.push("未能从PDF首页可靠识别公司或报告类型，需要人工确认");
+    return { status, expectedEntity, detectedCompany, requestedType, detectedType, label: status === "mismatch" ? "文档不匹配" : status === "matched" ? "文档已识别" : "文档待确认", reason: reasons.join("；") };
+  }
+
+  function moduleReaderVerdict(topic, citations, fullText, profile) {
+    if (!citations.length) return `${topic.label}未在PDF文字层中可靠定位，暂不据此下结论。`;
+    const signals = ["价格", "销量", "成本", "毛利", "费用", "减值", "投资收益", "政府补助", "税", "经营现金流", "应收", "存货"]
+      .filter((keyword) => fullText.includes(keyword));
+    if (topic.key === "scope") return profile === "periodic"
+      ? "已识别报告期和报表口径；如存在追溯调整，所有同比必须使用调整后的上年同期数。"
+      : "已识别预测期间和归母利润口径；预告数字未经正式报告确认前只能视为区间信息。";
+    if (topic.key === "amounts") return `已定位核心财务数字和同比候选，但PDF表格文字可能错位，必须连同表头、单位和上年同期口径核对。`;
+    if (topic.key === "terms") return signals.length
+      ? `正文涉及${signals.slice(0, 6).join("、")}等驱动；这些是待验证的因果线索，不能只凭管理层表述认定为可持续改善。`
+      : "已定位业绩变化说明，但尚未取得足够的量、价、成本拆分来判断持续性。";
+    if (topic.key === "cash") return "已定位经营现金流和营运资金线索；需要把经营现金流与归母净利润、应收和存货变化交叉核对。";
+    if (topic.key === "balance") return "已定位资产负债与营运资金线索；重点检查货币资金可用性、应收、存货、在建工程及有息负债。";
+    if (topic.key === "accounting") return "已定位扣非、减值、投资收益或税项线索；必须把经营性利润与一次性、非现金项目分开。";
+    if (topic.key === "risk") return "已定位风险或不确定性段落；需要区分通用风险措辞与已经发生、可量化的风险事实。";
+    return `${topic.guidance}已定位 ${citations.length} 处页码证据，原文默认折叠供复核。`;
+  }
+
+  function buildInformationReaderView(profile, documentCheck, modules, fullText) {
+    const found = modules.filter((module) => module.status === "found");
+    const driverSignals = ["价格", "销量", "成本", "毛利", "费用", "减值", "投资收益", "政府补助", "税"]
+      .filter((keyword) => fullText.includes(keyword));
+    if (documentCheck.status === "mismatch") return {
+      verdict: "当前PDF不能作为这条事项的有效正文证据。",
+      facts: [documentCheck.reason],
+      judgments: ["解析器已停止把该PDF内容包装成当前事项的完成结论。"],
+      risks: ["继续使用错配文档会造成公司主体、报告期或文档类型混淆。"],
+      next: ["重新选择与当前事项标题、公司主体和报告类型一致的官方PDF。"]
+    };
+    const profileLabel = profile === "periodic" ? "定期报告" : profile === "forecast" ? "业绩预告" : "公告正文";
+    const facts = [documentCheck.reason, `已覆盖 ${found.length}/${modules.length} 个核查模块。`];
+    if (/追溯调整|追溯重述/.test(fullText)) facts.push("报告含追溯调整或重述提示，同比分析必须采用调整后口径。");
+    if (/未经审计/.test(fullText)) facts.push("正文明确提示数据未经审计，最终数以正式报告为准。");
+    const judgments = [];
+    if (driverSignals.length) judgments.push(`正文提到${driverSignals.slice(0, 6).join("、")}；当前只能确认这些驱动被披露，持续性仍需量价本和现金流验证。`);
+    if (profile === "periodic") judgments.push("阅读重点应从利润增减继续穿透至经营现金流、营运资金、一次性项目和资产质量。 ");
+    if (!judgments.length) judgments.push("正文尚未给出足够的可量化因果拆分，不能把标题方向直接视为盈利趋势。 ");
+    const risks = [];
+    if (/减值/.test(fullText)) risks.push("存在减值相关披露，需要确认金额、科目及是否具有重复性。");
+    if (/经营活动产生的现金流量净额/.test(fullText)) risks.push("利润必须与经营现金流交叉验证，单看净利润同比不足以判断质量。");
+    if (!risks.length) risks.push("PDF文字层只能定位线索，表格错位、单位和否定词语境仍需页码复核。");
+    const next = profile === "periodic"
+      ? ["核对营收、归母净利润、扣非净利润与经营现金流同比。", "比较应收和存货增速是否高于收入。", "拆分减值、投资收益、政府补助和税项对利润的贡献。"]
+      : ["核对归母与扣非利润区间及上年同期基数。", "验证价格、销量、成本和一次性项目各自贡献。", "等待正式报告检查预告兑现及经营现金流。"];
+    return { verdict: `${profileLabel}正文已完成规则阅读；先看结论，再按需展开页码证据。`, facts, judgments, risks, next };
+  }
+
+  function analyzeInformationDocument(item, pages, baseInterpretation = {}) {
+    const eventType = baseInterpretation.eventType || "高关注事项";
+    const fullText = pages.map((page) => page.text || "").join("\n");
+    const documentCheck = detectInformationDocument(item, fullText);
+    const profile = documentCheck.detectedType === "periodic" ? "periodic"
+      : documentCheck.detectedType === "forecast" || (eventType === "业绩与定期报告" && documentCheck.detectedType === "unknown") ? "forecast" : "generic";
+    let topicDefs = [
+      { key: "scope", label: "事项范围与核查对象", pattern: /专项说明|专项报告|核查范围|关联方|控股股东|实际控制人|财务公司|交易对方/i, guidance: "确认事项覆盖的主体、关联关系、报告期和核查边界。" },
+      { key: "amounts", label: "金额、余额与比例", pattern: /期末余额|最高余额|发生额|存款余额|贷款余额|授信额度|占用余额|交易金额|单位[：:]/i, guidance: "核对期初、期间最高和期末余额，区分发生额与余额，并确认单位。" },
+      { key: "terms", label: "定价、利率与期限", pattern: /利率|定价|公允|市场化|期限|结算|协议约定/i, guidance: "核对利率、定价基准、期限及是否与独立第三方条件可比。" },
+      { key: "approval", label: "审批程序与合规", pattern: /董事会|股东大会|审议通过|批准|授权|独立董事|审计委员会/i, guidance: "核对董事会、股东大会、独立董事或审计委员会的审批与回避程序。" },
+      { key: "accounting", label: "会计与财务影响", pattern: /利息收入|利息支出|会计处理|减值|预计负债|金融资产|现金流|净利润|资产负债/i, guidance: "判断事项进入资产负债表、利润表或现金流量表的具体路径。" },
+      { key: "conclusion", label: "审计或核查结论", pattern: /我们认为|会计师认为|核查结论|审核结论|未发现|不存在|无保留意见|保留意见|无法表示意见|否定意见/i, guidance: "以审计机构或核查方的明确结论为准，并检查是否存在保留范围。" },
+      { key: "risk", label: "风险与异常事项", pattern: /非经营性资金占用|违规担保|逾期|违约|冻结|损害.*利益|整改|重大风险/i, guidance: "检查违规占用、担保、逾期、冻结和整改事项是否真实存在及是否已解除。" }
+    ];
+    if (profile === "forecast") topicDefs = [
+      { key: "scope", label: "预测期间与口径", pattern: /业绩预告|报告期|预计|归属于上市公司股东/i, guidance: "确认预测覆盖期间、归母/扣非口径以及是否经过审计。" },
+      { key: "amounts", label: "利润区间与同比", pattern: /净利润|扣除非经常性损益|同比(?:增长|下降)|上年同期|万元|亿元/i, guidance: "提取归母和扣非利润上下限、上年同期基数与同比变动区间。" },
+      { key: "terms", label: "业绩变化驱动", pattern: /主要原因|价格|销量|成本|毛利|费用|减值|投资收益|政府补助/i, guidance: "拆分价格、销量、成本、费用、减值和一次性项目，判断主营驱动还是非经常驱动。" },
+      { key: "approval", label: "编制基础与责任声明", pattern: /董事会|保证.*真实|初步测算|未经审计|审计机构/i, guidance: "确认数据由谁测算、是否审计以及公司对真实性和完整性的责任声明。" },
+      { key: "accounting", label: "扣非与一次性项目", pattern: /扣非|非经常性损益|公允价值|投资收益|减值|税/i, guidance: "核对扣非差异、投资收益、公允价值、减值和税项对利润区间的贡献。" },
+      { key: "conclusion", label: "公司预测结论", pattern: /预计.{0,60}(?:盈利|亏损|净利润)|扭亏为盈|同向上升|同向下降/i, guidance: "以公告中的利润区间和变动方向作为预测结论，不把区间中值当最终业绩。" },
+      { key: "risk", label: "预测不确定性", pattern: /不确定|最终.*审计|可能.*差异|风险提示|尚未完成/i, guidance: "检查最终报告可能与预告偏离的原因、审计调整和未决事项。" }
+    ];
+    if (profile === "periodic") topicDefs = [
+      { key: "scope", label: "报告期与会计口径", pattern: /季度报告|半年度报告|年度报告|报告期|追溯调整|追溯重述/i, guidance: "确认报告期、合并口径以及上年同期是否追溯调整。" },
+      { key: "amounts", label: "营收与利润结果", pattern: /营业收入|营业总收入|归属于上市公司股东的净利润|扣除非经常性损益|同比/i, guidance: "核对营收、归母和扣非利润及其同比方向。" },
+      { key: "terms", label: "利润驱动与持续性", pattern: /价格|销量|产量|成本|毛利|费用|主要原因|业绩变动/i, guidance: "拆分价格、销量、结构、成本和费用驱动。" },
+      { key: "cash", label: "现金流与利润质量", pattern: /经营活动产生的现金流量净额|销售商品.*收到的现金|购买商品.*支付的现金|现金流量/i, guidance: "比较经营现金流与净利润并检查营运资金影响。" },
+      { key: "balance", label: "资产负债与营运资金", pattern: /货币资金|应收账款|存货|在建工程|短期借款|长期借款|资产负债率/i, guidance: "检查现金可用性、应收存货、资本开支与债务压力。" },
+      { key: "accounting", label: "扣非、减值与税项", pattern: /非经常性损益|减值|投资收益|公允价值|政府补助|所得税|递延所得税/i, guidance: "分开经营性利润、一次性项目、非现金损益和税项。" },
+      { key: "risk", label: "风险与下一期验证", pattern: /风险|不确定|重大变化|受限|诉讼|担保|关联交易|持续经营/i, guidance: "识别已发生风险、通用风险措辞和下一报告期验证项。" }
+    ];
+    const evidence = [];
+    for (const topic of topicDefs) {
+      for (const page of pages) {
+        if (evidence.filter((entry) => entry.topic === topic.key).length >= 3 || !topic.pattern.test(page.text || "")) continue;
+        const excerpt = makeExcerpt(page.text || "", topic.pattern, 430);
+        if (excerpt.length < 24) continue;
+        evidence.push({
+          id: `${item.id || hash(item.title)}-${topic.key}-${page.pageNumber}-${hash(excerpt)}`,
+          topic: topic.key,
+          label: topic.label,
+          pageNumber: page.pageNumber,
+          section: page.section,
+          excerpt,
+          numericCandidates: numericCandidates(excerpt),
+          confidence: .82
+        });
+      }
+    }
+    const hasAffirmativeRisk = (pattern) => [...fullText.matchAll(new RegExp(pattern.source, "g"))].some((match) => !/(?:不存在|未发现|未发生|不涉及|[不未无])\s*$/.test(fullText.slice(Math.max(0, match.index - 10), match.index)));
+    const adverseOpinion = /(?:出具|发表|形成|审计意见为).{0,6}保留意见|非无保留意见|无法表示意见|否定意见/.test(fullText);
+    const explicitOccupation = hasAffirmativeRisk(/存在.{0,16}非经营性资金占用/);
+    const explicitGuarantee = hasAffirmativeRisk(/存在.{0,16}违规担保|存在.{0,16}逾期未偿还|尚未完成整改/);
+    const policyDocument = baseInterpretation.eventType === "治理制度" || /管理办法|管理规定|议事规则|工作细则|公司章程/.test(item.title || "");
+    const adverse = !policyDocument && (adverseOpinion || explicitOccupation || explicitGuarantee);
+    const reassuring = /不存在.{0,35}(?:非经营性资金占用|违规担保)|未发现.{0,45}(?:资金占用|重大异常|违规)|无保留意见/.test(fullText);
+    const conclusionEvidence = evidence.filter((entry) => entry.topic === "conclusion" || entry.topic === "risk");
+    let conclusion = adverse
+      ? { tone: "risk", label: "正文出现重大风险表述", text: "PDF文字层检索到保留/否定意见、违规占用、违规担保或逾期等关键词，必须逐页核对事实、金额和整改状态。" }
+      : reassuring
+        ? { tone: "verified", label: "正文含否定性核查结论", text: "PDF文字层检索到“不存在”“未发现”或“无保留意见”等表述；该结论需与对应页表格、核查范围和报告期共同阅读。" }
+        : conclusionEvidence.length
+          ? { tone: "verified", label: "正文关键结论已定位", text: `已定位 ${conclusionEvidence.length} 处结论或风险段落；应结合对应页的金额、口径和限制条件形成最终判断。` }
+          : { tone: "review", label: "正文已读取，结论待复核", text: "已完成全文文字检索，但没有识别出足够明确的审计或核查结论，不能自动判定风险已消除。" };
+    if (documentCheck.status === "mismatch") conclusion = { tone: "risk", label: "文档与当前事项不匹配", text: `${documentCheck.reason}。该PDF不能作为当前事项的完成解读，必须更换正确的官方原文。` };
+    else if (profile === "periodic") conclusion = { tone: "verified", label: "定期报告阅读版已生成", text: "已按报告口径、营收利润、驱动、现金流、资产负债、一次性项目和风险七个维度整理；表格候选数值仍须结合表头与结构化三表勾稽。" };
+    else if (profile === "forecast") conclusion = { tone: "verified", label: "业绩预告阅读版已生成", text: "已按预测口径、利润区间、变化驱动、编制基础、一次性项目和不确定性整理；预告不等于最终审计结果。" };
+    const modules = topicDefs.map((topic) => {
+      const citations = evidence.filter((entry) => entry.topic === topic.key);
+      return { key: topic.key, title: topic.label, status: citations.length ? "found" : "missing", verdict: moduleReaderVerdict(topic, citations, fullText, profile), citations };
+    });
+    const readerView = buildInformationReaderView(profile, documentCheck, modules, fullText);
+    const numericCount = new Set(evidence.flatMap((entry) => entry.numericCandidates)).size;
+    return {
+      engine: INFORMATION_ANALYSIS_VERSION,
+      itemId: item.id || hash(`${item.title}-${item.date}`),
+      title: item.title,
+      type: item.type,
+      source: item.source,
+      reportDate: item.date,
+      analyzedAt: new Date().toISOString(),
+      pageCount: pages.length,
+      textLength: fullText.length,
+      evidenceScope: "公告PDF全文文字层",
+      baseEventType: eventType,
+      profile,
+      documentCheck,
+      readerView,
+      conclusion,
+      summary: [
+        { label: "PDF页数", value: `${pages.length}页` },
+        { label: "正文字符", value: fullText.length.toLocaleString("zh-CN") },
+        { label: "页码证据", value: `${evidence.length}条` },
+        { label: "数值候选", value: `${numericCount}项` }
+      ],
+      modules,
+      evidence,
+      pageTexts: pages.map((page) => ({ pageNumber: page.pageNumber, section: page.section, text: String(page.text || "") })),
+      conclusionEvidence,
+      gaps: modules.filter((module) => module.status === "missing").map((module) => `${module.title}：PDF文字层未定位到明确证据，需人工阅读原页或附件。`),
+      policy: "所有自动结论均来自PDF文字层关键词与页码证据；表格错位、单位不明或否定词语境仍需人工复核。"
+    };
   }
 
   function evidenceStatus(items, hasAnnual) {
@@ -369,22 +560,78 @@
     });
     const module = (key) => modules.find((item) => item.key === key);
     const baseAnswers = research?.analysis?.fiveAnswers || [];
-    const answerFrom = (question, moduleKey, fallbackIndex, forcedStatus) => {
-      const item = module(moduleKey), evidenceItem = evidence.find((entry) => item?.evidenceIds.includes(entry.id) && entry.status === "verified") || evidence.find((entry) => item?.evidenceIds.includes(entry.id));
+    const asList = (value) => Array.isArray(value) ? value.filter(Boolean) : value ? [value] : [];
+    const uniqueText = (items) => {
+      const seen = new Set();
+      return items.filter((item) => {
+        const text = typeof item === "string" ? item : JSON.stringify(item);
+        if (!text || seen.has(text)) return false;
+        seen.add(text);
+        return true;
+      });
+    };
+    const formatMetric = (entry) => {
+      if (entry?.value == null) return "待复核";
+      if (typeof entry.value !== "number") return String(entry.value);
+      if (entry.unit === "元") return `${(entry.value / 1e8).toFixed(Math.abs(entry.value) >= 1e10 ? 1 : 2)}亿元`;
+      return `${Number(entry.value).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}${entry.unit || ""}`;
+    };
+    const answerFrom = (question, moduleKeys, fallbackIndex, forcedStatus) => {
+      const base = baseAnswers[fallbackIndex] || {};
+      const selectedModules = asList(moduleKeys).map(module).filter(Boolean);
+      const evidenceIds = new Set(selectedModules.flatMap((item) => item.evidenceIds || []));
+      const selectedEvidence = evidence
+        .filter((entry) => evidenceIds.has(entry.id))
+        .sort((a, b) => Number(b.status === "verified") - Number(a.status === "verified") || Number(b.confidence || 0) - Number(a.confidence || 0));
+      const verified = selectedEvidence.filter((item) => item.status === "verified");
+      const bestStatus = forcedStatus || (verified.length >= 2 ? "partial" : selectedModules.find((item) => item.status === "review")?.status || selectedModules[0]?.status || base.status || "partial");
+      const evidenceFacts = selectedEvidence.slice(0, 4).map((item) => ({
+        label: item.label || TOPICS.find((topic) => topic.key === item.topic)?.label || "财报原文",
+        value: item.excerpt?.replace(/\s+/g, " ").trim().slice(0, 180) || "已定位原文证据",
+        source: citation(item)
+      }));
+      const calculationItems = selectedModules.flatMap((item) => [...(item.calculations || []), ...(item.structuredMetrics || [])]).slice(0, 8).map((item) => ({
+        label: item.label || "规则计算",
+        value: formatMetric(item),
+        formula: item.formula || "详见计算模块"
+      }));
+      const moduleJudgments = selectedModules.filter((item) => item.verdict).map((item) => `${item.title}：${item.verdict}`);
+      const noDirectEvidence = selectedEvidence.length === 0
+        ? hasAnnual ? "完整财报已解析，但自动规则未定位到该问题的可靠直接证据；需在证据审核台人工检索确认。" : "尚未导入完整年度报告，当前结论只使用结构化三表。"
+        : "";
+      const citations = selectedEvidence.slice(0, 6).map((item) => ({
+        label: item.label || TOPICS.find((topic) => topic.key === item.topic)?.label || "原文证据",
+        citation: citation(item),
+        excerpt: item.excerpt?.replace(/\s+/g, " ").trim() || "",
+        status: item.status
+      }));
+      const verdict = base.verdict || base.answer || (selectedEvidence.length ? `已找到${selectedEvidence.length}条相关财报证据，需结合计算和反证综合判断。` : "证据不足");
       return {
+        ...base,
         question,
-        status: forcedStatus || item?.status || "partial",
-        statusLabel: statusLabel(forcedStatus || item?.status || "partial"),
-        answer: evidenceItem ? evidenceItem.excerpt.slice(0, 220) : baseAnswers[fallbackIndex]?.answer || "证据不足",
-        evidence: evidenceItem ? citation(evidenceItem) : baseAnswers[fallbackIndex]?.evidence || "结构化三表"
+        status: bestStatus,
+        statusLabel: statusLabel(bestStatus),
+        confidence: verified.length ? `原文证据${verified.length}条 · ${base.confidence || "仍需交叉验证"}` : base.confidence || "结构化证据",
+        verdict,
+        answer: verdict,
+        facts: uniqueText([...asList(base.facts), ...evidenceFacts]).slice(0, 8),
+        calculations: uniqueText([...asList(base.calculations), ...calculationItems]).slice(0, 10),
+        judgments: uniqueText([...asList(base.judgments), ...moduleJudgments]).slice(0, 7),
+        alternatives: asList(base.alternatives),
+        risks: asList(base.risks),
+        gaps: uniqueText([...asList(base.gaps), noDirectEvidence]).filter(Boolean),
+        falsification: asList(base.falsification),
+        tracking: asList(base.tracking),
+        citations: uniqueText([...asList(base.citations), ...citations]).slice(0, 8),
+        evidence: citations.length ? `${citations.length}条财报原文证据＋结构化三表` : base.evidence || "结构化三表"
       };
     };
     const fiveAnswers = [
-      answerFrom("靠什么赚钱", "businessEngine", 0),
-      answerFrom("盈利能否持续", "grossMargin", 1),
-      answerFrom("利润是否真实", "cashQuality", 2),
-      answerFrom("增长来自哪里", "profitDrivers", 3),
-      answerFrom("当前价格是否合理", "profitDrivers", 4, "external")
+      answerFrom("靠什么赚钱", ["businessEngine", "grossMargin"], 0),
+      answerFrom("盈利能否持续", ["grossMargin", "profitDrivers", "cashQuality", "assetQuality"], 1),
+      answerFrom("利润是否真实", ["cashQuality", "profitDrivers", "assetQuality", "governance"], 2),
+      answerFrom("增长来自哪里", ["profitDrivers", "businessEngine", "grossMargin", "assetQuality"], 3),
+      answerFrom("当前价格是否合理", ["profitDrivers", "businessEngine", "cashQuality"], 4, "external")
     ];
     const relevantTopics = TOPICS.filter((topic) => !["bankAssets", "brokerCapital", "insuranceQuality"].includes(topic.key) || financial);
     const coveragePoints = relevantTopics.reduce((sum, topic) => {
@@ -479,12 +726,15 @@
 
   root.ResearchFilings = {
     ENGINE_VERSION,
+    INFORMATION_ANALYSIS_VERSION,
     TOPICS,
     discoverFilings,
     textContentToLines,
     extractEvidenceFromPages,
     inferDocumentMetadata,
+    readPdfPages,
     importFiling,
+    analyzeInformationDocument,
     buildDeepAnalysisV2,
     rebuildAnalysis,
     verifyEvidence,

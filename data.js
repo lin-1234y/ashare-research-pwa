@@ -3,8 +3,8 @@
 
   const root = typeof window !== "undefined" ? window : globalThis;
   const DB_NAME = "ashare-research-prod-v1";
-  const DB_VERSION = 3;
-  const STORES = ["stocks", "watchlist", "recent", "quotes", "bars", "fundamentals", "information", "scores", "analyses", "filings", "filingPages", "evidence", "meta"];
+  const DB_VERSION = 4;
+  const STORES = ["stocks", "watchlist", "recent", "quotes", "bars", "marginTrading", "fundamentals", "information", "scores", "analyses", "filings", "filingPages", "evidence", "meta"];
   const MINIMUM_USABLE_BARS = 5;
   const memory = Object.fromEntries(STORES.map((name) => [name, new Map()]));
 
@@ -218,6 +218,20 @@
       dbPut("evidence", { symbol: normalized, items: current.evidence.filter((item) => item.reportId !== filingId), updatedAt })
     ]);
     return getFilingState(normalized);
+  }
+
+  async function getInformationDeepAnalysis(symbol, itemId) {
+    const normalized = normalizeSymbol(symbol);
+    const meta = await dbGet("meta", normalized);
+    return meta?.informationDeepAnalyses?.[itemId] || null;
+  }
+
+  async function saveInformationDeepAnalysis(symbol, itemId, analysis) {
+    const normalized = normalizeSymbol(symbol);
+    const meta = await dbGet("meta", normalized) || { symbol: normalized };
+    const informationDeepAnalyses = { ...(meta.informationDeepAnalyses || {}), [itemId]: analysis };
+    await dbPut("meta", { ...meta, symbol: normalized, informationDeepAnalyses, updatedAt: nowISO() });
+    return analysis;
   }
 
   async function fetchJSON(url, timeout = 12000) {
@@ -516,6 +530,206 @@
     throw new Error(errors.join("；") || "K线不可用");
   }
 
+  function normalizeMarginTradingRows(sourceRows = []) {
+    const rows = sourceRows.map((row) => ({
+      date: dateOnly(row.DATE || row.date),
+      financingBalance: finite(row.RZYE ?? row.financingBalance),
+      securitiesLendingBalance: finite(row.RQYE ?? row.securitiesLendingBalance),
+      totalBalance: finite(row.RZRQYE ?? row.totalBalance),
+      financingBuy: finite(row.RZMRE ?? row.financingBuy),
+      financingRepay: finite(row.RZCHE ?? row.financingRepay),
+      financingNetBuy: finite(row.RZJME ?? row.financingNetBuy),
+      financingNetBuy3d: finite(row.RZJME3D ?? row.financingNetBuy3d),
+      financingNetBuy5d: finite(row.RZJME5D ?? row.financingNetBuy5d),
+      financingNetBuy10d: finite(row.RZJME10D ?? row.financingNetBuy10d),
+      securitiesLendingVolume: finite(row.RQYL ?? row.securitiesLendingVolume),
+      securitiesLendingSell: finite(row.RQMCL ?? row.securitiesLendingSell),
+      securitiesLendingRepay: finite(row.RQCHL ?? row.securitiesLendingRepay),
+      securitiesLendingNetSell: finite(row.RQJMG ?? row.securitiesLendingNetSell),
+      close: finite(row.SPJ ?? row.close),
+      changePct: finite(row.ZDF ?? row.changePct),
+      financingBalanceToFloatMarketCapPct: finite(row.RZYEZB ?? row.financingBalanceToFloatMarketCapPct),
+      market: row.TRADE_MARKET || row.MARKET || ""
+    })).filter((row) => row.date && row.financingBalance != null).sort((a, b) => a.date.localeCompare(b.date));
+    return rows.map((row, index) => {
+      const previous = rows[index - 1];
+      return {
+        ...row,
+        financingBalanceChange: previous ? row.financingBalance - previous.financingBalance : null,
+        totalBalanceChange: previous && row.totalBalance != null && previous.totalBalance != null ? row.totalBalance - previous.totalBalance : null
+      };
+    });
+  }
+
+  function normalizeShareholderRows(sourceRows = []) {
+    return sourceRows.map((row) => ({
+      date: dateOnly(row.END_DATE || row.date),
+      holderCount: finite(row.HOLDER_NUM ?? row.holderCount),
+      previousDate: dateOnly(row.PRE_END_DATE || row.previousDate),
+      previousHolderCount: finite(row.PRE_HOLDER_NUM ?? row.previousHolderCount),
+      holderCountChange: finite(row.HOLDER_NUM_CHANGE ?? row.holderCountChange),
+      holderCountChangePct: finite(row.HOLDER_NUM_RATIO ?? row.holderCountChangePct),
+      averageHolding: finite(row.AVG_HOLD_NUM ?? row.averageHolding),
+      averageMarketCap: finite(row.AVG_MARKET_CAP ?? row.averageMarketCap),
+      noticeDate: dateOnly(row.HOLD_NOTICE_DATE || row.noticeDate)
+    })).filter((row) => row.date && row.holderCount != null).sort((a, b) => b.date.localeCompare(a.date));
+  }
+
+  async function fetchShareholderSeries(symbol, count = 8) {
+    const normalized = normalizeSymbol(symbol), code = normalized.slice(0, 6);
+    const filter = encodeURIComponent(`(SECURITY_CODE="${code}")`);
+    const url = `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_HOLDERNUM_DET&columns=ALL&filter=${filter}&pageNumber=1&pageSize=${count}&sortColumns=END_DATE&sortTypes=-1&source=WEB&client=WEB`;
+    let payload;
+    try {
+      payload = await fetchJSON(url, 10000);
+    } catch (error) {
+      try {
+        payload = await fetchJSONP(url, "callback", 12000);
+      } catch (fallbackError) {
+        throw new Error(`股东户数数据不可用：${fallbackError.message || error.message || fallbackError}`);
+      }
+    }
+    if (payload?.success === false) throw new Error(payload?.message || "股东户数接口返回失败");
+    return normalizeShareholderRows(payload?.result?.data || []);
+  }
+
+  function normalizeDividendRows(sourceRows = []) {
+    return sourceRows.map((row) => {
+      const cashPer10 = finite(row.PRETAX_BONUS_RMB ?? row.cashPer10), totalShares = finite(row.TOTAL_SHARES ?? row.totalShares);
+      const rawYield = finite(row.DIVIDENT_RATIO ?? row.dividendYieldPct);
+      return {
+        reportDate: dateOnly(row.REPORT_DATE || row.reportDate),
+        noticeDate: dateOnly(row.PLAN_NOTICE_DATE || row.NOTICE_DATE || row.noticeDate),
+        recordDate: dateOnly(row.EQUITY_RECORD_DATE || row.recordDate),
+        exDividendDate: dateOnly(row.EX_DIVIDEND_DATE || row.exDividendDate),
+        cashPer10,
+        estimatedCashDividend: cashPer10 != null && totalShares != null ? cashPer10 / 10 * totalShares : null,
+        totalShares,
+        progress: row.ASSIGN_PROGRESS || row.progress || "",
+        plan: row.IMPL_PLAN_PROFILE || row.plan || "",
+        dividendYieldPct: rawYield == null ? null : Math.abs(rawYield) <= 1 ? rawYield * 100 : rawYield
+      };
+    }).filter((row) => row.reportDate && (row.cashPer10 != null || row.plan)).sort((a, b) => b.reportDate.localeCompare(a.reportDate) || b.noticeDate.localeCompare(a.noticeDate));
+  }
+
+  async function fetchDividendSeries(symbol, count = 20) {
+    const normalized = normalizeSymbol(symbol), code = normalized.slice(0, 6);
+    const filter = encodeURIComponent(`(SECURITY_CODE="${code}")`);
+    const url = `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_SHAREBONUS_DET&columns=ALL&filter=${filter}&pageNumber=1&pageSize=${count}&sortColumns=REPORT_DATE&sortTypes=-1&source=WEB&client=WEB`;
+    let payload;
+    try {
+      payload = await fetchJSON(url, 10000);
+    } catch (error) {
+      try {
+        payload = await fetchJSONP(url, "callback", 12000);
+      } catch (fallbackError) {
+        throw new Error(`分红数据不可用：${fallbackError.message || error.message || fallbackError}`);
+      }
+    }
+    if (payload?.success === false) throw new Error(payload?.message || "分红接口返回失败");
+    return normalizeDividendRows(payload?.result?.data || []);
+  }
+
+  function normalizeEquityFinancingRows(groups = {}) {
+    const rows = [];
+    (groups.ipo || []).forEach((row) => {
+      const grossAmount = finite(row.TOTAL_RAISE_FUNDS ?? row.DEC_SUMFINA);
+      const netAmount = finite(row.NETSUMFINA);
+      rows.push({
+        type: "IPO", date: dateOnly(row.APPLY_DATE || row.START_DATE), listingDate: dateOnly(row.LISTING_DATE),
+        issueWay: row.ISSUE_WAY || row.ISSUE_WAY_EXPLAIN || "首次公开发行",
+        issueShares: finite(row.TOTAL_ISSUE_NUM ?? row.ISSUE_NUM) == null ? null : finite(row.TOTAL_ISSUE_NUM ?? row.ISSUE_NUM) * 1e4,
+        issuePrice: finite(row.ISSUE_PRICE), grossAmount: grossAmount == null ? null : grossAmount * 1e8,
+        netAmount: netAmount == null ? null : netAmount * 1e8, sourceDataset: "IPO公开发行记录"
+      });
+    });
+    (groups.seo || []).forEach((row) => {
+      const issueWay = row.ISSUE_WAY || (String(row.SEO_TYPE) === "2" ? "公开增发" : "定向增发");
+      if (/吸收合并|换股|购买资产|资产置换|资产认购/.test(issueWay)) return;
+      rows.push({
+        type: "增发", date: dateOnly(row.ISSUE_DATE || row.ISSUE_LISTING_DATE), listingDate: dateOnly(row.ISSUE_LISTING_DATE),
+        issueWay, issueShares: finite(row.ISSUE_NUM), issuePrice: finite(row.ISSUE_PRICE),
+        grossAmount: finite(row.TOTAL_RAISE_FUNDS), netAmount: finite(row.NET_RAISE_FUNDS), sourceDataset: "增发实施记录"
+      });
+    });
+    (groups.allotment || []).forEach((row) => rows.push({
+      type: "配股", date: dateOnly(row.EQUITY_RECORD_DATE || row.PAY_START_DATE), listingDate: dateOnly(row.LISTING_DATE),
+      issueWay: row.UNDERWRITE_WAY ? `配股·${row.UNDERWRITE_WAY}` : "配股", issueShares: finite(row.ISSUE_NUM),
+      issuePrice: finite(row.ISSUE_PRICE), grossAmount: finite(row.TOTAL_RAISE_FUNDS), netAmount: finite(row.NET_RAISE_FUNDS),
+      sourceDataset: "配股实施记录"
+    }));
+    return rows.filter((row) => row.date && (row.netAmount != null || row.grossAmount != null))
+      .filter((row, index, all) => all.findIndex((item) => `${item.type}|${item.date}|${item.netAmount ?? item.grossAmount}` === `${row.type}|${row.date}|${row.netAmount ?? row.grossAmount}`) === index)
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }
+
+  async function fetchEquityFinancingSeries(symbol) {
+    const normalized = normalizeSymbol(symbol), code = normalized.slice(0, 6), filter = encodeURIComponent(`(SECURITY_CODE="${code}")`);
+    const specs = [
+      ["ipo", `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPTA_APP_IPOAPPLY&columns=ALL&filter=${filter}&pageNumber=1&pageSize=20&source=WEB&client=WEB`],
+      ["seo", `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_SEO_DETAIL&columns=ALL&filter=${filter}&pageNumber=1&pageSize=50&sortColumns=ISSUE_DATE&sortTypes=-1&source=WEB&client=WEB`],
+      ["allotment", `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_IPO_ALLOTMENT&columns=ALL&filter=${filter}&pageNumber=1&pageSize=50&sortColumns=EQUITY_RECORD_DATE&sortTypes=-1&source=WEB&client=WEB`]
+    ];
+    const results = await Promise.allSettled(specs.map(async ([, url]) => {
+      try { return await fetchJSON(url, 10000); }
+      catch (error) { return fetchJSONP(url, "callback", 12000); }
+    }));
+    const groups = {}, errors = [];
+    results.forEach((result, index) => {
+      if (result.status === "fulfilled") groups[specs[index][0]] = result.value?.result?.data || [];
+      else errors.push(`${specs[index][0]}:${result.reason?.message || result.reason}`);
+    });
+    const rows = normalizeEquityFinancingRows(groups);
+    if (!rows.length && errors.length === specs.length) throw new Error(`股权募资数据不可用：${errors.join("；")}`);
+    return { rows, errors };
+  }
+
+  async function fetchMarginTrading(symbol, count = 250) {
+    const normalized = normalizeSymbol(symbol);
+    const code = normalized.slice(0, 6);
+    const filter = encodeURIComponent(`(SCODE="${code}")`);
+    const url = `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPTA_WEB_RZRQ_GGMX&columns=ALL&filter=${filter}&pageNumber=1&pageSize=${count}&sortColumns=DATE&sortTypes=-1&source=WEB&client=WEB`;
+    let payload;
+    try {
+      payload = await fetchJSON(url, 12000);
+    } catch (error) {
+      try {
+        payload = await fetchJSONP(url, "callback", 15000);
+      } catch (fallbackError) {
+        throw new Error(`东方财富两融数据不可用：${fallbackError.message || error.message || fallbackError}`);
+      }
+    }
+    if (payload?.success === false) throw new Error(payload?.message || "东方财富两融接口返回失败");
+    const rows = normalizeMarginTradingRows(payload?.result?.data || []);
+    const latest = rows.at(-1) || null;
+    const fiveDayStart = rows.length > 5 ? rows.at(-6) : null;
+    const summary = latest ? {
+      latestDate: latest.date,
+      financingBalance: latest.financingBalance,
+      securitiesLendingBalance: latest.securitiesLendingBalance,
+      totalBalance: latest.totalBalance,
+      financingNetBuy: latest.financingNetBuy,
+      financingNetBuy5d: latest.financingNetBuy5d,
+      financingBalanceToFloatMarketCapPct: latest.financingBalanceToFloatMarketCapPct,
+      financingBalanceChange5d: fiveDayStart ? latest.financingBalance - fiveDayStart.financingBalance : null,
+      financingBalanceChange5dPct: fiveDayStart ? changeRate(latest.financingBalance, fiveDayStart.financingBalance) : null
+    } : null;
+    return {
+      symbol: normalized,
+      rows,
+      latest,
+      summary,
+      eligible: rows.length > 0,
+      source: "东方财富融资融券数据中心",
+      sourceNote: "东方财富页面数据仅供参考，重要判断以交易所披露为准",
+      reportDate: latest?.date || "",
+      fetchedAt: nowISO(),
+      requestedCount: count,
+      isStale: false,
+      errors: rows.length ? [] : ["未查询到个股融资融券记录；可能不是两融标的或公开来源暂缺"]
+    };
+  }
+
   async function fetchFinancialRows(symbol, reportName) {
     const params = new URLSearchParams({
       reportName, columns: "ALL", filter: `(SECUCODE="${symbol}")`,
@@ -580,10 +794,12 @@
     return {
       cash, receivables, accountsReceivable: finite(row.ACCOUNTS_RECE), notesReceivable: finite(row.NOTE_RECE),
       inventory: finite(row.INVENTORY), prepayments: finite(row.PREPAYMENT), otherReceivables: finite(row.OTHER_RECE),
+      accountsPayable: finite(row.ACCOUNTS_PAYABLE), notesPayable: finite(row.NOTE_PAYABLE),
+      payables: sumAvailable(row.ACCOUNTS_PAYABLE, row.NOTE_PAYABLE),
       contractAssets: finite(row.CONTRACT_ASSET), contractLiabilities: finite(row.CONTRACT_LIAB),
       totalAssets: finite(row.TOTAL_ASSETS), totalLiabilities: finite(row.TOTAL_LIABILITIES), totalEquity: finite(row.TOTAL_EQUITY),
       parentEquity: finite(row.TOTAL_PARENT_EQUITY), minorityEquity: finite(row.MINORITY_EQUITY),
-      currentAssets: finite(row.TOTAL_CURRENT_ASSETS), currentLiabilities: finite(row.TOTAL_CURRENT_LIAB),
+      currentAssets: finite(row.TOTAL_CURRENT_ASSETS), currentLiabilities: finite(row.TOTAL_CURRENT_LIAB), nonCurrentAssets: finite(row.TOTAL_NONCURRENT_ASSETS),
       fixedAssets: finite(row.FIXED_ASSET), constructionInProgress: finite(row.CIP), goodwill: finite(row.GOODWILL),
       intangibleAssets: finite(row.INTANGIBLE_ASSET), developmentExpense: finite(row.DEVELOP_EXPENSE),
       deferredTaxAsset: finite(row.DEFER_TAX_ASSET), deferredTaxLiability: finite(row.DEFER_TAX_LIAB),
@@ -603,6 +819,9 @@
       capex, freeCashFlowProxy: operatingCash != null && capex != null ? operatingCash - capex : null,
       investmentPayments: finite(row.INVEST_PAY_CASH), acquisitionPayments: firstFinite(row.OBTAIN_SUBSIDIARY_OTHER, row.BUY_SUBSIDIARY_EQUITY),
       cashManagementAdd: finite(row.ADD_PLEDGE_TIMEDEPOSITS), cashManagementReduce: finite(row.REDUCE_PLEDGE_TIMEDEPOSITS),
+      capitalRaised: finite(row.ACCEPT_INVEST_CASH), subsidiaryCapitalRaised: finite(row.SUBSIDIARY_ACCEPT_INVEST),
+      loanProceeds: finite(row.RECEIVE_LOAN_CASH), bondIssueProceeds: finite(row.ISSUE_BOND),
+      totalFinancingInflows: finite(row.TOTAL_FINANCE_INFLOW), totalFinancingOutflows: finite(row.TOTAL_FINANCE_OUTFLOW),
       borrowings: sumAvailable(row.RECEIVE_LOAN_CASH, row.ISSUE_BOND), debtRepayment: finite(row.PAY_DEBT_CASH),
       dividendsPaid: finite(row.ASSIGN_DIVIDEND_PORFIT), subsidiaryDividends: finite(row.SUBSIDIARY_PAY_DIVIDEND),
       beginningCash: firstFinite(row.BEGIN_CCE, row.BEGIN_CASH), endingCash: firstFinite(row.END_CCE, row.END_CASH), cashIncrease: finite(row.CCE_ADD),
@@ -639,10 +858,20 @@
       .filter((row) => row.period && [row.revenue, row.netProfit, row.totalAssets, row.operatingCash].some((value) => value != null))
       .sort((a, b) => b.period.localeCompare(a.period));
     if (!normalizedRecords.length) throw new Error("财务记录无法标准化");
+    const [shareholderResult, dividendResult, equityFinancingResult] = await Promise.allSettled([fetchShareholderSeries(normalized), fetchDividendSeries(normalized), fetchEquityFinancingSeries(normalized)]);
+    const shareholders = shareholderResult.status === "fulfilled" ? shareholderResult.value : [];
+    const dividends = dividendResult.status === "fulfilled" ? dividendResult.value : [];
+    const shareholderError = shareholderResult.status === "rejected" ? shareholderResult.reason?.message || String(shareholderResult.reason) : "";
+    const dividendError = dividendResult.status === "rejected" ? dividendResult.reason?.message || String(dividendResult.reason) : "";
+    const equityFinancing = equityFinancingResult.status === "fulfilled" ? equityFinancingResult.value.rows : [];
+    const equityFinancingError = equityFinancingResult.status === "rejected" ? equityFinancingResult.reason?.message || String(equityFinancingResult.reason) : equityFinancingResult.value.errors.join("；");
     const firstRow = successful.main?.[0] || successful.income?.[0] || successful.balance?.[0] || successful.cashflow?.[0] || {};
     return {
       symbol: normalized, name: firstRow.SECURITY_NAME_ABBR || "", records: normalizedRecords,
       orgType: firstRow.ORG_TYPE || "通用", source: "东方财富结构化财务披露",
+      shareholders, shareholderSource: "东方财富股东户数公开数据", shareholderError,
+      dividends, dividendSource: "东方财富分红送配公开数据", dividendError,
+      equityFinancing, equityFinancingSource: "东方财富IPO、增发与配股公开记录", equityFinancingError, overviewSnapshotVersion: 3,
       statementCoverage: Object.fromEntries(reports.map(([name]) => [name, Boolean(successful[name]?.length)])),
       reportDate: normalizedRecords[0].period, fetchedAt: nowISO(), errors
     };
@@ -725,6 +954,27 @@
     return { middle, upper, lower, width, period, multiplier };
   }
 
+  function averageTrueRange(rows, period = 14) {
+    const trueRanges = rows.map((row, index) => {
+      const high = Number(row.high);
+      const low = Number(row.low);
+      const previousClose = Number(rows[index - 1]?.close);
+      if (!Number.isFinite(high) || !Number.isFinite(low)) return null;
+      if (!Number.isFinite(previousClose)) return high - low;
+      return Math.max(high - low, Math.abs(high - previousClose), Math.abs(low - previousClose));
+    });
+    const values = Array(rows.length).fill(null);
+    if (rows.length < period || trueRanges.slice(0, period).some((value) => !Number.isFinite(value))) {
+      return { values, trueRanges, period };
+    }
+    values[period - 1] = trueRanges.slice(0, period).reduce((sum, value) => sum + value, 0) / period;
+    for (let index = period; index < rows.length; index += 1) {
+      if (!Number.isFinite(trueRanges[index])) continue;
+      values[index] = (values[index - 1] * (period - 1) + trueRanges[index]) / period;
+    }
+    return { values, trueRanges, period };
+  }
+
   function ema(values, period) {
     const alpha = 2 / (period + 1);
     let current = values[0];
@@ -761,10 +1011,12 @@
     const closes = bars.map((row) => row.close);
     const averages = Object.fromEntries([5, 10, 20, 60].map((period) => [period, movingAverage(closes, period)]));
     const bollinger = bollingerBands(closes, 20, 2);
+    const atr = averageTrueRange(bars, 14);
     const momentum = macd(closes), rsiValues = rsi(closes);
     bars.forEach((row, index) => Object.assign(row, {
       ma5: averages[5][index], ma10: averages[10][index], ma20: averages[20][index], ma60: averages[60][index],
       bollMiddle: bollinger.middle[index], bollUpper: bollinger.upper[index], bollLower: bollinger.lower[index], bollWidth: bollinger.width[index],
+      trueRange: atr.trueRanges[index], atr14: atr.values[index], atrPercent: atr.values[index] == null || !row.close ? null : atr.values[index] / row.close * 100,
       dif: momentum.dif[index], dea: momentum.dea[index], histogram: momentum.histogram[index], rsi: rsiValues[index]
     }));
     return bars;
@@ -1138,12 +1390,127 @@
     const isFinancial = type !== "industrial";
     const qualityHeadline = !isFinancial && current.netProfit <= 0 ? "归母亏损，现金与扣非比率N/M" : `${cashQuality}＋${recurringQuality}`;
     const oneLineVerdict = `${quote.name || quote.symbol}当前呈现“${qualityHeadline}＋${trend}”；${valuationText}，但这仍是结构化穿透筛查，${isFinancial ? "业务分部、监管资本和风险资产" : "分部价量本、现金归属和项目经济性"}必须回到原始财报验证。`;
+    const money = (value) => value == null || !Number.isFinite(Number(value)) ? "缺失" : `${(Number(value) / 1e8).toFixed(Math.abs(Number(value)) >= 1e10 ? 1 : 2)}亿元`;
+    const pct = (value) => value == null || !Number.isFinite(Number(value)) ? "缺失" : `${Number(value).toFixed(1)}%`;
+    const ratio = (item) => item?.value == null ? "缺失" : `${Number(item.value).toFixed(2)}倍`;
+    const latestAnnualRecord = annual[0] || current;
+    const comparableRecord = comparablePrevious(records, current) || {};
+    const grossMarginChange = current.grossMargin != null && comparableRecord.grossMargin != null ? current.grossMargin - comparableRecord.grossMargin : null;
+    const bridgeLeaders = (bridge.items || []).filter((item) => item.available && item.key !== "remainder").sort((a, b) => Math.abs(b.value) - Math.abs(a.value)).slice(0, 3);
+    const scenarioFacts = (scenarios.scenarios || []).map((item) => `${item.label}盈利${money(item.profit)}对应PE ${item.impliedPE == null ? "N/M" : `${item.impliedPE.toFixed(1)}倍`}`);
+    const commonSource = `${current.period || "最新披露期"}结构化合并三表`;
     const fiveAnswers = [
-      { question: "靠什么赚钱", status: "部分覆盖", answer: `最新披露期营收${current.revenue == null ? "缺失" : "已取得"}、毛利率${current.grossMargin == null ? "缺失" : `${current.grossMargin.toFixed(1)}%`}；结构化数据能看总量，不能证明具体分部利润池。`, evidence: "利润表/主要财务指标" },
-      { question: "盈利能否持续", status: annual.length >= 3 ? "部分覆盖" : "证据不足", answer: `${trend}；近年毛利、扣非、现金流和资产负债可追踪，但产品价格、有效产能与单位成本缺失。`, evidence: "多年财务序列＋六周期规则" },
-      { question: "利润是否真实", status: isFinancial ? (quality.items.some((item) => item.value != null) ? "部分覆盖" : "证据不足") : (ocfItem?.value != null ? "部分覆盖" : "证据不足"), answer: `${cashQuality}，${recurringQuality}。所得税、减值、投资收益与少数股东已纳入利润桥。`, evidence: isFinancial ? "利润桥＋行业资本/资产质量指标" : "利润桥＋现金流量表" },
-      { question: "增长来自哪里", status: "部分覆盖", answer: `${current.revenueYoY == null ? "营收同比缺失" : `营收同比${current.revenueYoY.toFixed(1)}%`}，${current.profitYoY == null ? "利润同比缺失" : `归母同比${current.profitYoY.toFixed(1)}%`}；无法仅凭三表把增长归因到价格、销量、产能或并购。`, evidence: "同比数据＋资本开支/在建工程" },
-      { question: "当前价格是否合理", status: scenarios.available ? "部分覆盖" : "证据不足", answer: `${valuationText}；仅提供历史盈利压力测试，不生成目标价，同行、正常化盈利和SOTP仍缺。`, evidence: "市场数据＋历史年度盈利" }
+      {
+        question: "靠什么赚钱", status: "部分覆盖", confidence: "中等（总量已取得，分部待原文确认）",
+        verdict: current.grossMargin == null ? "总量收入可追踪，但缺少毛利与分部结构，尚不能定位真实利润池。" : `公司最新披露的合并毛利率为${pct(current.grossMargin)}；这证明总量盈利能力，但真正贡献利润的产品、地区和子公司仍需年报分部表确认。`,
+        answer: current.grossMargin == null ? "总量收入可追踪，但缺少毛利与分部结构，尚不能定位真实利润池。" : `公司最新披露的合并毛利率为${pct(current.grossMargin)}；这证明总量盈利能力，但真正贡献利润的产品、地区和子公司仍需年报分部表确认。`,
+        facts: [
+          { label: "报告口径", value: `${current.period || "--"} · ${current.reportType || "定期报告"}`, source: commonSource },
+          { label: "营业收入", value: money(current.revenue), source: "合并利润表" },
+          { label: "营业毛利", value: money(current.grossProfit), source: "营业收入－营业成本" },
+          { label: "归母净利润", value: money(current.netProfit), source: "合并利润表" }
+        ],
+        calculations: [
+          { label: "合并毛利率", value: pct(current.grossMargin), formula: "（营业收入－营业成本）÷营业收入" },
+          { label: "归母净利率代理", value: current.revenue && current.netProfit != null ? pct(current.netProfit / current.revenue * 100) : "缺失", formula: "归母净利润÷营业收入" }
+        ],
+        judgments: ["高或低毛利只能说明合并层盈利特征，不能自动等同于某一产品具有同样利润率。", isFinancial ? "金融公司应转向业务分部、利差/自营/承保利润和监管资本，而不是制造业毛利框架。" : "必须用分产品收入、成本、毛利率和销量验证利润池集中度。"],
+        alternatives: ["毛利率变化也可能来自产品结构、并表范围、会计口径或库存结转，并不一定只是价格变化。"],
+        risks: ["若利润高度集中于单一产品或子公司，价格与政策波动会被放大。"],
+        gaps: [isFinancial ? "缺业务分部收入、利润与监管资本占用。" : "缺分产品/地区收入、成本、毛利率、产销量、ASP和单位成本。"],
+        falsification: ["若完整年报显示高毛利业务贡献很低，或主要利润来自投资收益/并表变化，则“主营利润池稳定”的判断应下调。"],
+        tracking: [isFinancial ? "下一期跟踪核心业务分部利润、ROE与资本充足性。" : "下一期跟踪核心产品收入占比、毛利贡献、销量、ASP和单位成本。"],
+        citations: [{ label: "结构化证据", citation: commonSource, excerpt: "合并利润表与主要财务指标；需用财报分部附注补足。" }],
+        evidence: "合并利润表＋主要财务指标；分部表待财报原文验证"
+      },
+      {
+        question: "盈利能否持续", status: annual.length >= 3 ? "部分覆盖" : "证据不足", confidence: annual.length >= 3 ? "中等（具备多年序列）" : "较低（历史期不足）",
+        verdict: `${trend}。持续性不能只看本期增速，还要同时检查毛利、扣非、现金兑现、资产负债和周期位置。`,
+        answer: `${trend}。持续性不能只看本期增速，还要同时检查毛利、扣非、现金兑现、资产负债和周期位置。`,
+        facts: [
+          { label: "归母同比", value: pct(current.profitYoY), source: commonSource },
+          { label: "营收同比", value: pct(current.revenueYoY), source: commonSource },
+          { label: "年度样本", value: `${annual.length}个完整年度`, source: "历史年度财务序列" },
+          { label: "最新毛利率", value: pct(current.grossMargin), source: commonSource }
+        ],
+        calculations: [
+          { label: "毛利率变化", value: grossMarginChange == null ? "缺失" : `${grossMarginChange >= 0 ? "+" : ""}${grossMarginChange.toFixed(1)}个百分点`, formula: `最新披露毛利率－${comparableRecord.period || "同口径上年同期"}毛利率` },
+          { label: "经营现金流/归母", value: ratio(ocfItem), formula: ocfItem?.formula || "经营现金流÷归母净利润" },
+          { label: "扣非/归母", value: ratio(recurringItem), formula: recurringItem?.formula || "扣非归母净利润÷归母净利润" }
+        ],
+        judgments: ["利润上行只有在毛利、扣非和现金流同步改善时，持续性证据才更强。", `当前六周期规则显示：${cycles.map((item) => `${item.name}${item.stage}`).join("；")}。`],
+        alternatives: ["利润增长可能由低基数、价格反弹、税收优惠、减值转回或投资收益驱动，未必代表经营能力永久改善。"],
+        risks: ["价格回落、成本上升、有效产能不及预期或营运资金反向占用，都可能使利润增速快速回落。"],
+        gaps: [isFinancial ? "缺资产质量迁徙、风险成本与业务分部连续数据。" : "缺产品价格、销量、有效产能、单位成本和库存数量。"],
+        falsification: ["下一期若营收/利润增长放缓且毛利率、扣非比率或经营现金流同步转弱，应下调持续性判断。"],
+        tracking: ["连续跟踪收入增速、毛利率、扣非增速、OCF/归母、应收与存货相对增速。"],
+        citations: [{ label: "时间序列", citation: `结构化财务序列 · ${annual.length}个年度`, excerpt: "毛利、利润、扣非、现金流、资产负债与六周期规则交叉判断。" }],
+        evidence: "多年财务序列＋利润质量＋六周期规则"
+      },
+      {
+        question: "利润是否真实", status: isFinancial ? (quality.items.some((item) => item.value != null) ? "部分覆盖" : "证据不足") : (ocfItem?.value != null ? "部分覆盖" : "证据不足"), confidence: "中等（现金流与利润桥可核对，附注待补）",
+        verdict: `${cashQuality}，${recurringQuality}。利润桥已把毛利、费用、减值、非主营、税项和少数股东归属分开，不能只看净利润增幅。`,
+        answer: `${cashQuality}，${recurringQuality}。利润桥已把毛利、费用、减值、非主营、税项和少数股东归属分开，不能只看净利润增幅。`,
+        facts: [
+          { label: "经营现金流", value: money(current.operatingCash), source: "合并现金流量表" },
+          { label: "扣非归母", value: money(current.deductedNetProfit), source: "主要财务指标" },
+          { label: "所得税费用", value: money(current.incomeTax), source: "合并利润表" },
+          { label: "少数股东损益", value: money(current.minorityProfit), source: "合并利润表" }
+        ],
+        calculations: [
+          { label: "经营现金流/归母", value: ratio(ocfItem), formula: ocfItem?.formula || "经营现金流÷归母净利润" },
+          { label: "扣非/归母", value: ratio(recurringItem), formula: recurringItem?.formula || "扣非归母净利润÷归母净利润" },
+          ...bridgeLeaders.map((item) => ({ label: item.label, value: money(item.value), formula: item.formula }))
+        ],
+        judgments: [quality.verdict, bridge.available ? bridge.verdict : "缺少可比报告期，利润桥暂不能完整闭合。"],
+        alternatives: ["单期经营现金流改善也可能来自回款时点、预收、延后付款或库存释放，需要连续期间验证。"],
+        risks: [...(assetQuality.flags || []).slice(0, 3), "受限资金、减值明细和非经常损益若未穿透，利润质量仍可能被高估。"],
+        gaps: [isFinancial ? assetQuality.limitation : "缺现金流附注、应收账龄、存货跌价、受限资金、减值和非经常损益明细。"],
+        falsification: ["若OCF/归母持续低于0.7倍、应收存货显著快于收入，或扣非利润明显弱于归母，利润真实性判断应下调。"],
+        tracking: ["下一期复算利润桥、OCF/归母、扣非/归母、FCF代理、应收和存货增速。"],
+        citations: [{ label: "勾稽范围", citation: commonSource, excerpt: "利润表、现金流量表、资产负债表与主要指标交叉核对。" }],
+        evidence: isFinancial ? "利润桥＋行业资本/资产质量指标" : "利润桥＋现金流量表＋资产质量"
+      },
+      {
+        question: "增长来自哪里", status: "部分覆盖", confidence: bridge.available ? "中等（财务桥可拆，经营动因待原文）" : "较低（缺可比期间）",
+        verdict: `${current.revenueYoY == null ? "营收同比缺失" : `营收同比${pct(current.revenueYoY)}`}，${current.profitYoY == null ? "归母同比缺失" : `归母同比${pct(current.profitYoY)}`}；三表可把利润变化拆到毛利、费用、减值、税项和归属，但价格、销量、结构与产能必须由原文补证。`,
+        answer: `${current.revenueYoY == null ? "营收同比缺失" : `营收同比${pct(current.revenueYoY)}`}，${current.profitYoY == null ? "归母同比缺失" : `归母同比${pct(current.profitYoY)}`}；三表可把利润变化拆到毛利、费用、减值、税项和归属，但价格、销量、结构与产能必须由原文补证。`,
+        facts: [
+          { label: "营收同比", value: pct(current.revenueYoY), source: commonSource },
+          { label: "归母同比", value: pct(current.profitYoY), source: commonSource },
+          { label: "资本开支", value: money(current.capex ?? latestAnnualRecord.capex), source: "现金流量表" },
+          { label: "在建工程", value: money(current.constructionInProgress), source: "资产负债表" }
+        ],
+        calculations: bridgeLeaders.length ? bridgeLeaders.map((item) => ({ label: item.label, value: money(item.value), formula: item.formula })) : [{ label: "利润桥", value: "证据不足", formula: "需要同口径可比报告期" }],
+        judgments: [bridge.available ? bridge.verdict : "当前只能观察结果增速，不能可靠归因。", "毛利变化是财务结果；只有再拆成销量、ASP、结构和单位成本，才是经营解释。"],
+        alternatives: ["并表范围、会计政策、低基数、减值转回、税率或少数股东变化也会造成利润快于收入。"],
+        risks: ["若扩产未转化为有效产能和销量，资本开支会先形成现金流压力与折旧。"],
+        gaps: [isFinancial ? "缺业务分部增量、资产扩张质量和资本消耗。" : "缺销量、ASP、产品结构、单位成本、产能利用率和并表变化。"],
+        falsification: ["若收入增长而毛利、现金流和周转恶化，或利润增长主要来自非主营与税项，则内生增长判断不成立。"],
+        tracking: [isFinancial ? "跟踪分部收入利润、风险资产、资本消耗和ROE。" : "跟踪量价本、在建转固、产能利用率、折旧和自由现金流。"],
+        citations: [{ label: "归因边界", citation: commonSource, excerpt: "三表负责利润桥；经营动因必须由年报分部、产销和项目披露验证。" }],
+        evidence: "同比数据＋利润桥＋资本开支/在建工程"
+      },
+      {
+        question: "当前价格是否合理", status: scenarios.available ? "部分覆盖" : "证据不足", confidence: scenarios.available ? "中等偏低（历史盈利压力测试）" : "较低（历史样本不足）",
+        verdict: `${valuationText}。当前只能回答“市场按什么盈利水平定价”，不能仅凭静态PE/PB证明便宜或昂贵。`,
+        answer: `${valuationText}。当前只能回答“市场按什么盈利水平定价”，不能仅凭静态PE/PB证明便宜或昂贵。`,
+        facts: [
+          { label: "当前PE", value: quote.pe > 0 ? `${quote.pe.toFixed(1)}倍` : "N/M", source: quote.peSource || "市场行情/财务推算" },
+          { label: "当前PB", value: quote.pb == null ? "缺失" : `${quote.pb.toFixed(1)}倍`, source: quote.pbSource || "市场行情/财务推算" },
+          { label: "总市值", value: money(quote.marketCap), source: "市场行情" },
+          { label: "历史盈利样本", value: `${scenarios.observations?.length || 0}个年度`, source: "历史年度扣非/归母" }
+        ],
+        calculations: scenarioFacts.length ? scenarioFacts.map((value) => ({ label: "历史盈利压力测试", value, formula: "当前总市值÷历史年度盈利" })) : [{ label: "历史盈利压力测试", value: "证据不足", formula: "至少需要三个年度盈利与当前总市值" }],
+        judgments: ["周期股应使用正常化盈利而不是景气高点利润；金融股则应把PB与可持续ROE、资本质量联动。", "估值结论必须与利润持续性、现金归属和资本开支需求一起判断。"],
+        alternatives: ["低PE可能是高景气利润不可持续的结果；低PB也可能反映资产质量、治理或资本回报折价。"],
+        risks: ["静态估值在盈利拐点附近最容易失真。"],
+        gaps: ["缺历史估值分位、同行统一口径、正常化盈利、分部估值和外部行业供需。"],
+        falsification: ["若正常化利润显著低于当前利润，或现金不可自由分配、重大资本开支回报不足，当前静态估值应上调风险折价。"],
+        tracking: ["每期更新正常化利润区间、历史PE/PB分位、ROE、自由现金流与资本配置。"],
+        citations: [{ label: "估值边界", citation: "市场数据＋历史年度财务", excerpt: "仅做历史盈利压力测试，不生成目标价或买卖指令。" }],
+        evidence: "市场数据＋历史年度盈利＋现金与资本配置"
+      }
     ];
     const businessReality = isFinancial ? [
       { metric: "盈利与资本", reality: quality.verdict, implication: "盈利增长必须与监管资本和风险资产扩张匹配", alternative: "会计估值、准备金或市场行情可造成单期波动", next: "核对监管指标、风险加权资产和资本内生补充" },
@@ -1221,10 +1588,10 @@
       ["三年三情景模型", scenarios.available ? "部分覆盖" : "证据不足", "当前仅历史盈利压力测试，不是预测"],
       ["交叉估值与安全边际", quote.pe != null || quote.pb != null ? "部分覆盖" : "证据不足", "缺少正常化盈利、同行和SOTP/DCF"],
       ["反证、证伪与跟踪", "已覆盖", "由固定规则生成，需随原始披露更新"],
-      ["来源与公式版本", "已覆盖", `东方财富结构化披露；公式 deep-analysis-v1；${fundamentals?.fetchedAt || ""}`]
+      ["来源与公式版本", "已覆盖", `东方财富结构化披露；公式 deep-analysis-v2；${fundamentals?.fetchedAt || ""}`]
     ].map(([module, status, note]) => ({ module, status, note }));
     return {
-      symbol: quote.symbol, version: "deep-analysis-v1", calculatedAt: nowISO(), reportDate: current.period || fundamentals?.reportDate || "",
+      symbol: quote.symbol, version: "deep-analysis-v2", calculatedAt: nowISO(), reportDate: current.period || fundamentals?.reportDate || "",
       level, evidenceCompleteness, reportScope: "结构化穿透筛查（非完整研报）", oneLineVerdict, fiveAnswers,
       bridge, quality, cashUse, assetQuality, scenarios, cycles, businessReality, falsification, lenses, tracking,
       evidenceGaps: hardGaps, checklist,
@@ -1350,20 +1717,122 @@
     return signals.slice(0, 6);
   }
 
+  function interpretInformationItem(item) {
+    const title = String(item?.title || "").trim();
+    const summary = String(item?.summary || "").trim();
+    const text = `${title} ${summary}`;
+    const rules = [
+      { eventType: "风险与监管", priority: "high", keywords: ["立案", "处罚", "问询函", "监管函", "诉讼", "仲裁", "违规", "风险提示", "退市", "ST", "停产", "事故", "冻结"], dimensions: ["风险控制", "治理"], interpretation: "可能涉及监管、法律责任或经营连续性，需优先核对影响金额、整改期限及是否改变持续经营假设。", financialLink: "重点连接风险评分、或有负债、资产减值和现金流压力；仅凭标题不能判断损失是否已确认。", questions: ["涉事金额占净资产和利润的比例是多少？", "是否需要计提预计负债、减值或停产损失？", "事项是否仍可申诉、整改或解除？"] },
+      { eventType: "业绩与定期报告", priority: "high", keywords: ["业绩预告", "业绩快报", "年度报告", "半年度报告", "季度报告", "年报", "季报", "净利润", "扭亏", "亏损", "营收"], dimensions: ["盈利质量", "成长"], interpretation: "属于盈利变化或定期报告线索，应拆分收入、毛利、费用、减值、税项和非经常损益，而不是只看利润增减。", financialLink: "应与结构化利润桥、现金兑现、扣非利润和资产质量交叉核对；预告区间不等于最终审计数。", questions: ["利润变化由主营毛利还是一次性项目驱动？", "经营现金流与净利润是否同步？", "预告、快报和正式报告口径是否一致？"] },
+      { eventType: "资本运作与并购", priority: "high", keywords: ["重大资产重组", "资产重组", "收购", "并购", "出售资产", "发行股份", "定向增发", "定增", "可转债"], dimensions: ["资本配置", "估值", "资产质量"], interpretation: "可能改变资产边界、股本或资本回报，需要穿透交易对价、融资来源、业绩承诺和并表后的商誉风险。", financialLink: "连接现金用途、融资稀释、商誉及ROIC；交易完成不代表经济回报达到预期。", questions: ["交易对价相对净资产和市值有多大？", "现金、举债还是发行股份支付？", "标的盈利质量、商誉和业绩承诺是否可验证？"] },
+      { eventType: "股东与股份变动", priority: "high", keywords: ["减持", "增持", "股份质押", "解除质押", "限售股", "解禁", "权益变动", "控制权", "实际控制人"], dimensions: ["治理", "供给压力", "资本结构"], interpretation: "涉及股东行为、股份供给或控制权稳定性。动机和实际执行进度比计划标题更重要。", financialLink: "通常不直接改变公司当期利润，但可能影响治理稳定性、融资能力和市场供给。", questions: ["计划数量占总股本和流通股比例是多少？", "是计划、进展还是已经完成？", "是否伴随质押风险或控制权变化？"] },
+      { eventType: "融资与担保", priority: "high", keywords: ["融资", "借款", "授信", "债券", "担保", "票据", "贷款"], dimensions: ["杠杆", "现金流", "资本配置"], interpretation: "涉及资金来源、偿债安排或或有负债，应区分日常授信与新增财务压力。", financialLink: "连接资产负债率、利息负担、短债覆盖和受限资金；授信额度不等于已实际借款。", questions: ["新增债务的金额、期限和利率是多少？", "担保对象是否为并表主体，是否存在反担保？", "资金用途能否产生覆盖资本成本的回报？"] },
+      { eventType: "关联交易", priority: "high", keywords: ["关联交易", "关联方", "财务公司"], dimensions: ["治理", "现金归属", "盈利质量"], interpretation: "关联交易需要核对定价公允性、资金占用和利益输送风险，不能只看程序是否通过。", financialLink: "连接应收款、其他应收款、现金可支配性和非经常损益。", questions: ["交易价格与独立第三方相比是否公允？", "是否形成资金占用、担保或长期应收？", "关联交易对收入和利润的贡献是否可持续？"] },
+      { eventType: "经营与项目进展", priority: "medium", keywords: ["中标", "合同", "项目", "投产", "扩产", "产量", "销量", "价格", "订单", "开工", "竣工"], dimensions: ["成长", "现金流", "执行风险"], interpretation: "属于经营或项目进度线索，应从公告金额继续追踪确认收入、毛利、回款和投产爬坡，而不是把合同额直接当利润。", financialLink: "连接收入增长、资本开支、在建工程转固和自由现金流。", questions: ["金额占年度收入的比例是多少？", "何时确认收入、毛利率和回款条件如何？", "项目处于审批、建设、试产还是稳定生产阶段？"] },
+      { eventType: "分红与回购", priority: "medium", keywords: ["利润分配", "现金分红", "分红", "回购", "注销股份"], dimensions: ["股东回报", "现金流", "资本配置"], interpretation: "体现资本返还安排，但应同时检查资金来源、回购执行率以及是否挤压必要资本开支。", financialLink: "连接自由现金流、可支配现金和资本配置纪律；方案金额与实际实施金额可能不同。", questions: ["现金支出占自由现金流和可支配现金多少？", "回购用于注销还是股权激励？", "方案是否已通过并实际执行？"] },
+      { eventType: "人事与治理", priority: "medium", keywords: ["高管变动", "辞职", "聘任", "提名人声明", "董事会换届", "独立董事候选人", "董事候选人", "监事候选人", "总经理变更"], dimensions: ["治理", "管理层稳定性"], interpretation: "属于治理或关键人员变化。程序性文件本身通常不直接改变盈利，但关键岗位连续变动需要关注执行与内部控制。", financialLink: "短期通常不直接进入三表，主要连接治理评价、战略连续性和内部控制风险。", questions: ["是常规换届、制度更新还是异常离任？", "是否涉及财务、审计、核心业务负责人？", "公告正文是否披露分歧、处罚或未完成事项？"] },
+      { eventType: "治理制度", priority: "low", keywords: ["管理办法", "管理规定", "议事规则", "工作细则", "公司章程", "制度", "授权管理"], dimensions: ["治理", "内部控制"], interpretation: "多为制度或程序性治理披露，通常不直接改变收入、利润和现金流；应关注权限边界是否发生实质变化。", financialLink: "主要连接内部控制与治理，不应据标题直接上调或下调盈利预测。", questions: ["修订前后授权范围和金额上限有何变化？", "是否强化关联交易、投资或担保的审批约束？", "这是常规合规更新还是对既有问题的整改？"] }
+    ];
+    const governanceRule = rules.find((candidate) => candidate.eventType === "治理制度");
+    const rule = (/管理办法|管理规定|议事规则|工作细则|公司章程|制度|授权管理/.test(title) ? governanceRule : rules.find((candidate) => candidate.keywords.some((keyword) => text.includes(keyword)))) || {
+      eventType: item?.type === "研报" ? "机构观点" : item?.type === "新闻" ? "媒体信息" : "一般披露",
+      priority: "low",
+      dimensions: item?.type === "研报" ? ["盈利预测", "估值假设"] : ["信息核验"],
+      interpretation: item?.type === "公告" ? "仅从标题暂未识别出明确财务事件，需要打开公告正文确认事项、金额、期限和生效条件。" : "当前属于外部观点或媒体线索，不能作为已审计事实，应寻找公司公告、交易所披露或财报数字交叉验证。",
+      financialLink: "标题信息不足，暂不改变基本面结论、评分或风险判断。",
+      questions: item?.type === "研报" ? ["盈利预测的销量、价格、成本和估值假设是什么？", "预测与公司最新披露及历史兑现率是否一致？"] : ["是否存在对应的公司公告或交易所披露？", "正文是否给出可核验的金额、期间与口径？"]
+    };
+    const priorityLabel = { high: "高关注", medium: "需关注", low: "一般关注" }[rule.priority];
+    const evidenceScope = item?.type === "公告" ? (summary ? "公告标题＋索引摘要" : "仅公告标题") : item?.type === "新闻" ? (summary ? "媒体标题＋公开摘要" : "仅媒体标题") : (summary ? "机构观点标题＋摘要" : "仅研报标题");
+    const sourceKind = item?.type === "公告" ? "公告条目" : item?.type === "新闻" ? "媒体条目" : "研报条目";
+    const matchedKeywords = rule.keywords?.filter((keyword) => text.includes(keyword)) || [];
+    return {
+      engine: "information-rules-v1",
+      eventType: rule.eventType,
+      priority: rule.priority,
+      priorityLabel,
+      evidenceScope,
+      fact: `${item?.date || "日期未知"}，来源“${item?.source || "来源未知"}”的${sourceKind}标题为《${title || "无标题"}》。${summary ? "当前另有公开摘要，但尚未核对原文全文。" : "当前未读取原文正文。"}`,
+      interpretation: rule.interpretation,
+      dimensions: rule.dimensions,
+      financialLink: rule.financialLink,
+      questions: [...rule.questions, item?.type === "新闻" ? "媒体描述与公司正式披露是否一致？" : item?.type === "公告" ? "公告当前是计划、审议、进展还是完成阶段？" : "报告发布日期与所用财务数据截止日分别是什么？"],
+      matchedKeywords
+    };
+  }
+
+  function normalizeInformationTitle(value) {
+    return String(value || "")
+      .normalize("NFKC")
+      .replace(/^[^:：]{1,24}[:：]/, "")
+      .replace(/^[\u3400-\u9fffA-Za-z0-9*]{2,30}(?:股份有限公司|有限责任公司|有限公司)/, "")
+      .replace(/(?:青海)?盐湖工业股份有限公司|盐湖股份|股份有限公司|有限责任公司|有限公司/g, "")
+      .replace(/证券代码\s*[:：]?\s*\d{6}|证券简称\s*[:：]?\s*[\u4e00-\u9fffA-Za-z0-9*]+/gi, "")
+      .replace(/关于|公告/g, "")
+      .replace(/[^\u3400-\u9fffA-Za-z0-9]/g, "")
+      .toLowerCase();
+  }
+
+  function titleBigramSimilarity(left, right) {
+    if (!left || !right) return 0;
+    if (left === right) return 1;
+    const shorter = left.length <= right.length ? left : right;
+    const longer = left.length > right.length ? left : right;
+    if (shorter.length >= 6 && longer.includes(shorter)) return shorter.length / longer.length;
+    const grams = (value) => {
+      const result = new Set();
+      for (let index = 0; index < value.length - 1; index += 1) result.add(value.slice(index, index + 2));
+      return result;
+    };
+    const leftGrams = grams(left);
+    const rightGrams = grams(right);
+    if (!leftGrams.size || !rightGrams.size) return 0;
+    let overlap = 0;
+    leftGrams.forEach((gram) => { if (rightGrams.has(gram)) overlap += 1; });
+    return (2 * overlap) / (leftGrams.size + rightGrams.size);
+  }
+
+  function matchOfficialInformationItem(item, items = []) {
+    if (!item) return null;
+    if (item.pdfUrl) return item;
+    const targetTitle = normalizeInformationTitle(item.title);
+    if (targetTitle.length < 5) return null;
+    const targetDate = Date.parse(item.date || "");
+    let best = null;
+    for (const candidate of items) {
+      if (!candidate?.pdfUrl || candidate.type !== "公告") continue;
+      const candidateTitle = normalizeInformationTitle(candidate.title);
+      const similarity = titleBigramSimilarity(targetTitle, candidateTitle);
+      const candidateDate = Date.parse(candidate.date || "");
+      const dateDistance = Number.isFinite(targetDate) && Number.isFinite(candidateDate)
+        ? Math.abs(candidateDate - targetDate) / 86400000
+        : 7;
+      if (dateDistance > 7) continue;
+      const exactOrContained = targetTitle === candidateTitle
+        || (Math.min(targetTitle.length, candidateTitle.length) >= 8
+          && (targetTitle.includes(candidateTitle) || candidateTitle.includes(targetTitle)));
+      const score = (exactOrContained ? 1 : similarity) + (dateDistance <= 1 ? 0.08 : dateDistance <= 3 ? 0.03 : 0);
+      if (!best || score > best.score) best = { item: candidate, score, similarity };
+    }
+    return best && (best.similarity >= 0.62 || best.score >= 0.7) ? best.item : null;
+  }
+
   async function getCachedResearch(symbol) {
     const normalized = normalizeSymbol(symbol);
-    const [quote, bars, fundamentals, information, scores, analysis, stock] = await Promise.all([
-      dbGet("quotes", normalized), dbGet("bars", normalized), dbGet("fundamentals", normalized),
-      dbGet("information", normalized), dbGet("scores", normalized), dbGet("analyses", normalized), dbGet("stocks", normalized)
+    const [quote, bars, marginTrading, fundamentals, information, scores, analysis, stock] = await Promise.all([
+      dbGet("quotes", normalized), dbGet("bars", normalized), dbGet("marginTrading", normalized),
+      dbGet("fundamentals", normalized), dbGet("information", normalized), dbGet("scores", normalized), dbGet("analyses", normalized), dbGet("stocks", normalized)
     ]);
     if (!quote && !bars && !fundamentals) return null;
     let resolvedScores = scores;
-    if (quote && fundamentals && bars && !scores?.technical?.bars?.some((row) => row.bollUpper != null)) {
+    if (quote && fundamentals && bars && (!scores?.technical?.bars?.some((row) => row.bollUpper != null) || !scores?.technical?.bars?.some((row) => row.atr14 != null))) {
       resolvedScores = buildScores(quote, fundamentals, bars, information);
       await dbPut("scores", resolvedScores);
     }
-    const resolvedAnalysis = analysis || (quote && fundamentals && bars ? buildDeepAnalysis(quote, fundamentals, bars, information) : null);
-    const research = { symbol: normalized, stock, quote, bars, fundamentals, information, scores: resolvedScores, analysis: resolvedAnalysis, cached: true };
+    const analysisNeedsUpgrade = analysis?.version !== "deep-analysis-v2" || !analysis?.fiveAnswers?.every((item) => Array.isArray(item.facts) && Array.isArray(item.tracking));
+    const resolvedAnalysis = quote && fundamentals && bars && analysisNeedsUpgrade ? buildDeepAnalysis(quote, fundamentals, bars, information) : analysis || null;
+    if (resolvedAnalysis && resolvedAnalysis !== analysis) await dbPut("analyses", resolvedAnalysis);
+    const research = { symbol: normalized, stock, quote, bars, marginTrading, fundamentals, information, scores: resolvedScores, analysis: resolvedAnalysis, cached: true };
     research.signals = buildRiskSignals(research);
     return research;
   }
@@ -1372,10 +1841,15 @@
     const normalized = normalizeSymbol(symbol);
     if (!normalized) throw new Error("证券代码无效");
     const cached = await getCachedResearch(normalized);
-    const quoteResult = await Promise.allSettled([fetchQuote(normalized), fetchBars(normalized), fetchFundamentals(normalized)]);
+    const quoteResult = await Promise.allSettled([fetchQuote(normalized), fetchBars(normalized), fetchFundamentals(normalized), fetchMarginTrading(normalized)]);
     const quote = quoteResult[0].status === "fulfilled" ? quoteResult[0].value : cached?.quote;
     const bars = quoteResult[1].status === "fulfilled" ? quoteResult[1].value : cached?.bars;
     const fundamentals = quoteResult[2].status === "fulfilled" ? quoteResult[2].value : cached?.fundamentals;
+    const marginTrading = quoteResult[3].status === "fulfilled" ? quoteResult[3].value : cached?.marginTrading || {
+      symbol: normalized, rows: [], latest: null, summary: null, eligible: false, source: "东方财富融资融券数据中心",
+      sourceNote: "当前未取得两融数据", reportDate: "", fetchedAt: nowISO(), requestedCount: 250, isStale: true,
+      errors: [quoteResult[3].reason?.message || "两融数据不可用"]
+    };
     if (!quote || !bars || !fundamentals) {
       const failures = quoteResult.filter((item) => item.status === "rejected").map((item) => item.reason?.message || item.reason);
       throw new Error(`必要数据不足：${failures.join("；")}`);
@@ -1409,19 +1883,20 @@
     const analysis = buildDeepAnalysis(quote, fundamentals, bars, information);
     const stock = { symbol: normalized, code: normalized.slice(0, 6), market: normalized.slice(-2), name: quote.name, industry: quote.industry, companyType: quote.companyType, fetchedAt: nowISO() };
     const errors = [
-      ...quoteResult.flatMap((item, index) => item.status === "rejected" ? [["行情", "K线", "财务"][index] + ":" + (item.reason?.message || item.reason)] : []),
+      ...quoteResult.flatMap((item, index) => item.status === "rejected" ? [["行情", "K线", "财务", "两融"][index] + ":" + (item.reason?.message || item.reason)] : []),
       ...(fundamentals.errors || []).map((error) => `财务明细:${error}`),
       ...(information.errors || [])
     ];
-    const stale = quoteResult.some((item) => item.status === "rejected") || Boolean(fundamentals.errors?.length);
+    const stale = quoteResult.slice(0, 3).some((item) => item.status === "rejected") || Boolean(fundamentals.errors?.length);
     await Promise.all([
       dbPut("stocks", stock), dbPut("quotes", { ...quote, isStale: quoteResult[0].status === "rejected" }),
       dbPut("bars", { ...bars, isStale: quoteResult[1].status === "rejected" }),
+      dbPut("marginTrading", { ...marginTrading, isStale: quoteResult[3].status === "rejected" || marginTrading.isStale }),
       dbPut("fundamentals", { ...fundamentals, isStale: quoteResult[2].status === "rejected" || Boolean(fundamentals.errors?.length) }),
       dbPut("information", information), dbPut("scores", scores), dbPut("analyses", analysis),
       dbPut("recent", { symbol: normalized, name: quote.name, lastViewed: nowISO() })
     ]);
-    const research = { symbol: normalized, stock, quote, bars, fundamentals, information, scores, analysis, errors, stale, cached: false };
+    const research = { symbol: normalized, stock, quote, bars, marginTrading, fundamentals, information, scores, analysis, errors, stale, cached: false };
     research.signals = buildRiskSignals(research);
     return research;
   }
@@ -1429,6 +1904,9 @@
   function shouldRefresh(research) {
     if (!research?.quote?.fetchedAt) return true;
     if (Number(research?.bars?.requestedCount || 0) < 2600) return true;
+    if (!research?.marginTrading?.fetchedAt) return true;
+    if (Number(research?.marginTrading?.requestedCount || 0) < 250) return true;
+    if (Number(research?.fundamentals?.overviewSnapshotVersion || 0) < 3) return true;
     const china = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Shanghai" }));
     const fetched = new Date(research.quote.fetchedAt);
     const today = china.toLocaleDateString("sv-SE");
@@ -1448,11 +1926,11 @@
   const listRecent = () => dbAll("recent").then((items) => items.sort((a, b) => b.lastViewed.localeCompare(a.lastViewed)).slice(0, 8));
   const isWatched = (symbol) => dbGet("watchlist", normalizeSymbol(symbol)).then(Boolean);
 
-  const ResearchCore = { normalizeSymbol, marketFromCode, companyType, movingAverage, bollingerBands, ema, macd, rsi, enrichBars, aggregateBars, cagr, maxDrawdown, annualizedVolatility, buildScores, buildProfitBridge, buildDeepAnalysis };
+  const ResearchCore = { normalizeSymbol, marketFromCode, companyType, normalizeMarginTradingRows, normalizeShareholderRows, normalizeDividendRows, normalizeEquityFinancingRows, movingAverage, bollingerBands, averageTrueRange, ema, macd, rsi, enrichBars, aggregateBars, cagr, maxDrawdown, annualizedVolatility, buildScores, buildProfitBridge, buildDeepAnalysis, interpretInformationItem, normalizeInformationTitle, matchOfficialInformationItem };
   const ResearchData = {
-    searchStocks, fetchQuote, fetchBars, fetchFundamentals, fetchInformation, refreshResearch, getCachedResearch, shouldRefresh,
+    searchStocks, fetchQuote, fetchBars, fetchMarginTrading, fetchShareholderSeries, fetchDividendSeries, fetchEquityFinancingSeries, fetchFundamentals, fetchInformation, refreshResearch, getCachedResearch, shouldRefresh,
     setWatchlist, listWatchlist, listRecent, isWatched, getFilingState, saveFilingBundle, saveFilingAnalysis,
-    verifyFilingEvidence, deleteFiling, DB_NAME
+    verifyFilingEvidence, deleteFiling, getInformationDeepAnalysis, saveInformationDeepAnalysis, DB_NAME
   };
   root.ResearchCore = ResearchCore;
   root.ResearchData = ResearchData;
